@@ -38,7 +38,7 @@ export async function authenticateAccessToken(
     // 3. Verify signature, expiration, issuer, audience, and token_type
     const decoded = TokenService.verifyAccessToken(token);
 
-    // 4. Check revocation against Redis blacklist / memory fallback
+    // 4. Authoritative revocation check (Redis fast-path -> PostgreSQL fallback; fail-closed on outage)
     const isRevoked = await TokenService.isTokenRevoked(decoded);
     if (isRevoked) {
       throw new UnauthorizedError(
@@ -55,6 +55,7 @@ export async function authenticateAccessToken(
       storeId: decoded.storeId,
       jti: decoded.jti,
       familyId: decoded.familyId,
+      tokenVersion: decoded.tokenVersion,
     };
 
     next();

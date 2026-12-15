@@ -2,7 +2,7 @@ import express, { Application } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import { env } from './config/env';
+import { env, parseTrustProxySetting } from './config/env';
 import { requestIdMiddleware } from './middleware/request-id';
 import { requestLoggerMiddleware } from './middleware/request-logger';
 import { notFoundMiddleware } from './middleware/not-found';
@@ -10,11 +10,20 @@ import { errorHandlerMiddleware } from './middleware/error-handler';
 import { healthRoutes } from './modules/health/health.routes';
 import { authRoutes } from './modules/auth/auth.routes';
 
-export function createApp(): Application {
+export interface AppOptions {
+  trustProxy?: boolean | number | string | string[];
+}
+
+export function createApp(options?: AppOptions): Application {
   const app: Application = express();
 
-  // 1. Trust Proxy Configuration (for reverse proxies like Nginx, Cloudflare, ALB)
-  app.set('trust proxy', 1);
+  // 1. Environment-Driven Trust Proxy Configuration
+  // Defaults to false in dev/test; must be explicitly configured (CIDR/subnet preferred) in production.
+  const trustProxy =
+    options?.trustProxy !== undefined
+      ? options.trustProxy
+      : parseTrustProxySetting(env.TRUST_PROXY);
+  app.set('trust proxy', trustProxy);
 
   // 2. Security Headers
   app.use(helmet());
@@ -49,23 +58,23 @@ export function createApp(): Application {
     })
   );
 
-  // 3. Body & Cookie Parsers
+  // 4. Body & Cookie Parsers
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
   app.use(cookieParser());
 
-  // 4. Request Observability (ID & Logging)
+  // 5. Request Observability (ID & Logging)
   app.use(requestIdMiddleware);
   app.use(requestLoggerMiddleware);
 
-  // 5. API V1 Routes
+  // 6. API V1 Routes
   app.use('/api/v1', healthRoutes);
   app.use('/api/v1/auth', authRoutes);
 
-  // 6. 404 Not Found Handling
+  // 7. 404 Not Found Handling
   app.use(notFoundMiddleware);
 
-  // 7. Centralized Error Handling
+  // 8. Centralized Error Handling
   app.use(errorHandlerMiddleware);
 
   return app;

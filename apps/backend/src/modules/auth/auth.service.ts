@@ -12,17 +12,15 @@ import {
 } from '../../utils/errors';
 import { ErrorCode } from '../../constants/error-codes';
 import { TokenService } from './token.service';
+import { AuthOutboxService } from './auth-outbox.service';
 import type { AuthResponseData, AuthTokens, SanitizedUser } from './auth.types';
 import type { CustomerRegisterInput, SellerRegisterInput, LoginInput } from './auth.validation';
 
-/**
- * Internal error used to signal a concurrent token consumption race condition
- */
-class ConcurrencyReuseDetectedError extends Error {
-  constructor(public readonly familyId: string) {
-    super('Concurrent refresh token consumption detected');
-    Object.setPrototypeOf(this, new.target.prototype);
-  }
+export interface LogoutAccessTokenContext {
+  jti: string;
+  familyId?: string;
+  userId?: string;
+  exp?: number;
 }
 
 export class AuthService {
@@ -31,7 +29,7 @@ export class AuthService {
     '$argon2id$v=19$m=65536,t=3,p=4$dummySaltForTimingMitigation$dummyHashForKivoraTimingMitigation1234567890';
 
   /**
-   * Registers a customer account with CustomerProfile transactionally
+   * Registers a customer account with CustomerProfile and SessionFamily transactionally
    */
   public static async registerCustomer(
     input: CustomerRegisterInput,
@@ -67,8 +65,9 @@ export class AuthService {
       parallelism: 4,
     });
 
-    // 4. Transactionally create User and CustomerProfile
+    // 4. Transactionally create User, CustomerProfile, SessionFamily, and RefreshToken
     const familyId = crypto.randomUUID();
+    const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
 
     const result = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
@@ -78,6 +77,7 @@ export class AuthService {
           phone: input.phone || null,
           role: 'CUSTOMER',
           isActive: true,
+          tokenVersion: 1,
           customerProfile: {
             create: {
               firstName: input.firstName.trim(),
@@ -91,17 +91,23 @@ export class AuthService {
         },
       });
 
-      // Generate tokens
+      await tx.sessionFamily.create({
+        data: {
+          id: familyId,
+          userId: user.id,
+          isRevoked: false,
+          expiresAt,
+        },
+      });
+
       const { token: accessToken, expiresInSeconds } = TokenService.generateAccessToken({
         sub: user.id,
         email: user.email,
         role: user.role,
         familyId,
+        tokenVersion: user.tokenVersion,
       });
 
-      const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
-
-      // Persist hashed refresh token
       await tx.refreshToken.create({
         data: {
           userId: user.id,
@@ -121,17 +127,29 @@ export class AuthService {
       };
 
       return {
-        user: this.sanitizeUser(user),
-        tokens,
+        data: {
+          user: this.sanitizeUser(user),
+          tokens,
+        },
+        tokenVersion: user.tokenVersion,
+        expiresInSeconds,
       };
     });
 
-    logger.info('Customer registered successfully', { userId: result.user.id });
-    return result;
+    await TokenService.cacheActiveSessionState({
+      userId: result.data.user.id,
+      tokenVersion: result.tokenVersion,
+      isActive: true,
+      familyId,
+      ttlSeconds: result.expiresInSeconds,
+    });
+
+    logger.info('Customer registered successfully', { userId: result.data.user.id });
+    return result.data;
   }
 
   /**
-   * Registers a seller account with SellerProfile and Store transactionally
+   * Registers a seller account with SellerProfile, Store, and SessionFamily transactionally
    */
   public static async registerSeller(
     input: SellerRegisterInput,
@@ -192,8 +210,9 @@ export class AuthService {
       parallelism: 4,
     });
 
-    // 6. Transactionally create User, SellerProfile and Store
+    // 6. Transactionally create User, SellerProfile, Store, SessionFamily, and RefreshToken
     const familyId = crypto.randomUUID();
+    const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
 
     const result = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
@@ -203,6 +222,7 @@ export class AuthService {
           phone: input.phone || null,
           role: 'SELLER',
           isActive: true,
+          tokenVersion: 1,
           sellerProfile: {
             create: {
               panNumber,
@@ -227,18 +247,24 @@ export class AuthService {
 
       const storeId = user.sellerProfile?.store?.id;
 
-      // Generate tokens
+      await tx.sessionFamily.create({
+        data: {
+          id: familyId,
+          userId: user.id,
+          isRevoked: false,
+          expiresAt,
+        },
+      });
+
       const { token: accessToken, expiresInSeconds } = TokenService.generateAccessToken({
         sub: user.id,
         email: user.email,
         role: user.role,
         storeId,
         familyId,
+        tokenVersion: user.tokenVersion,
       });
 
-      const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
-
-      // Persist hashed refresh token
       await tx.refreshToken.create({
         data: {
           userId: user.id,
@@ -258,16 +284,28 @@ export class AuthService {
       };
 
       return {
-        user: this.sanitizeUser(user),
-        tokens,
+        data: {
+          user: this.sanitizeUser(user),
+          tokens,
+        },
+        tokenVersion: user.tokenVersion,
+        expiresInSeconds,
       };
     });
 
-    logger.info('Seller registered successfully (KYC PENDING)', {
-      userId: result.user.id,
-      storeId: result.user.sellerProfile?.store?.id,
+    await TokenService.cacheActiveSessionState({
+      userId: result.data.user.id,
+      tokenVersion: result.tokenVersion,
+      isActive: true,
+      familyId,
+      ttlSeconds: result.expiresInSeconds,
     });
-    return result;
+
+    logger.info('Seller registered successfully (KYC PENDING)', {
+      userId: result.data.user.id,
+      storeId: result.data.user.sellerProfile?.store?.id,
+    });
+    return result.data;
   }
 
   /**
@@ -308,7 +346,7 @@ export class AuthService {
       );
     }
 
-    // 5. Generate token family and tokens
+    // 5. Generate token family and tokens using current durable tokenVersion
     const familyId = crypto.randomUUID();
     const storeId = user.sellerProfile?.store?.id;
 
@@ -318,20 +356,40 @@ export class AuthService {
       role: user.role,
       storeId,
       familyId,
+      tokenVersion: user.tokenVersion,
     });
 
     const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
 
-    // 6. Persist hashed refresh token
-    await prisma.refreshToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: TokenService.hashToken(refreshToken),
-        familyId,
-        expiresAt,
-        userAgent: meta?.userAgent || null,
-        ipAddress: meta?.ipAddress || null,
-      },
+    // 6. Transactionally create SessionFamily and RefreshToken
+    await prisma.$transaction(async (tx) => {
+      await tx.sessionFamily.create({
+        data: {
+          id: familyId,
+          userId: user.id,
+          isRevoked: false,
+          expiresAt,
+        },
+      });
+
+      await tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: TokenService.hashToken(refreshToken),
+          familyId,
+          expiresAt,
+          userAgent: meta?.userAgent || null,
+          ipAddress: meta?.ipAddress || null,
+        },
+      });
+    });
+
+    await TokenService.cacheActiveSessionState({
+      userId: user.id,
+      tokenVersion: user.tokenVersion,
+      isActive: user.isActive,
+      familyId,
+      ttlSeconds: expiresInSeconds,
     });
 
     logger.info('User logged in successfully', { userId: user.id, role: user.role });
@@ -348,8 +406,9 @@ export class AuthService {
   }
 
   /**
-   * Rotates a refresh token and detects token reuse (family revocation)
-   * Guaranteed concurrency-safe via atomic conditional update
+   * Rotates a refresh token and detects token reuse (family revocation).
+   * Concurrency-safe: locks the SessionFamily row (SELECT ... FOR UPDATE) and commits
+   * family-wide revocation INSIDE the database transaction before returning reuse errors.
    */
   public static async refreshToken(
     refreshTokenStr: string,
@@ -361,7 +420,7 @@ export class AuthService {
 
     const tokenHash = TokenService.hashToken(refreshTokenStr.trim());
 
-    // 1. Initial lookup to verify token existence, revocation, or expiration
+    // 1. Lookup tokenHash to locate familyId
     const existingToken = await prisma.refreshToken.findUnique({
       where: { tokenHash },
     });
@@ -370,96 +429,137 @@ export class AuthService {
       throw new UnauthorizedError('Invalid refresh token', ErrorCode.TOKEN_INVALID);
     }
 
-    // 2. Token reuse detection (old revoked token submitted)
-    if (existingToken.isRevoked) {
-      logger.error('CRITICAL: Refresh token reuse detected! Revoking entire token family.', {
-        userId: existingToken.userId,
-        familyId: existingToken.familyId,
+    // 2. Serialized rotation / reuse detection transaction locked on SessionFamily
+    const txOutcome = await prisma.$transaction(async (tx) => {
+      // Lock the SessionFamily row first so concurrent refresh requests serialize strictly
+      const families = await tx.$queryRaw<
+        Array<{ id: string; isRevoked: boolean; expiresAt: Date }>
+      >`SELECT "id", "isRevoked", "expiresAt" FROM "SessionFamily" WHERE "id" = ${existingToken.familyId} FOR UPDATE`;
+      const family = families[0];
+
+      // Re-read the target RefreshToken inside the lock
+      const tokenRecord = await tx.refreshToken.findUnique({
+        where: { id: existingToken.id },
       });
 
-      // Persist immediate revocation of all sessions in this compromised family
-      await prisma.refreshToken.updateMany({
-        where: { familyId: existingToken.familyId },
+      const now = new Date();
+
+      // Reuse detected if family or token is already revoked
+      if (!family || family.isRevoked || !tokenRecord || tokenRecord.isRevoked) {
+        if (family && !family.isRevoked) {
+          await tx.sessionFamily.update({
+            where: { id: family.id },
+            data: { isRevoked: true, revokedAt: now },
+          });
+        }
+
+        await tx.refreshToken.updateMany({
+          where: { familyId: existingToken.familyId, isRevoked: false },
+          data: { isRevoked: true },
+        });
+
+        const accessTtl = TokenService.computeRemainingTtlSeconds(undefined);
+        const revokeUntil = new Date(Date.now() + accessTtl * 1000);
+        const outboxEventId = await AuthOutboxService.enqueue(tx, 'REDIS_REVOKE_FAMILY', {
+          familyId: existingToken.familyId,
+          expiresAt: revokeUntil.toISOString(),
+        });
+
+        // Return reuse outcome so PostgreSQL commits the family revocation atomically
+        return {
+          outcome: 'REUSE_DETECTED' as const,
+          familyId: existingToken.familyId,
+          userId: existingToken.userId,
+          outboxEventId,
+        };
+      }
+
+      // Check token expiration
+      if (tokenRecord.expiresAt < now) {
+        return { outcome: 'EXPIRED' as const };
+      }
+
+      // Verify user active status
+      const user = await tx.user.findUnique({
+        where: { id: tokenRecord.userId },
+        include: {
+          customerProfile: true,
+          sellerProfile: { include: { store: true } },
+        },
+      });
+
+      if (!user || !user.isActive) {
+        return { outcome: 'INACTIVE' as const };
+      }
+
+      // Conditional atomic mark old token revoked (defense-in-depth)
+      const revokeUpdate = await tx.refreshToken.updateMany({
+        where: { id: tokenRecord.id, isRevoked: false },
         data: { isRevoked: true },
       });
 
-      // Invalidate active session access tokens in Redis
-      await TokenService.revokeSession(existingToken.familyId);
-
-      throw new UnauthorizedError(
-        'Refresh token reuse detected. All active sessions in this family have been terminated for security.',
-        ErrorCode.TOKEN_REUSE_DETECTED
-      );
-    }
-
-    // 3. Expiration check
-    if (existingToken.expiresAt < new Date()) {
-      throw new UnauthorizedError('Refresh token has expired', ErrorCode.TOKEN_EXPIRED);
-    }
-
-    // 4. Concurrency-safe atomic rotation inside a transaction
-    try {
-      const result = await prisma.$transaction(async (tx) => {
-        // Atomic conditional update: only revoke if still unrevoked
-        const updateResult = await tx.refreshToken.updateMany({
-          where: {
-            id: existingToken.id,
-            isRevoked: false,
-          },
-          data: {
-            isRevoked: true,
-          },
+      if (revokeUpdate.count !== 1) {
+        await tx.sessionFamily.update({
+          where: { id: existingToken.familyId },
+          data: { isRevoked: true, revokedAt: now },
         });
-
-        // If count === 0, another concurrent request already rotated/consumed this token!
-        if (updateResult.count === 0) {
-          throw new ConcurrencyReuseDetectedError(existingToken.familyId);
-        }
-
-        // Fetch user and verify active status
-        const user = await tx.user.findUnique({
-          where: { id: existingToken.userId },
-          include: {
-            customerProfile: true,
-            sellerProfile: { include: { store: true } },
-          },
+        await tx.refreshToken.updateMany({
+          where: { familyId: existingToken.familyId, isRevoked: false },
+          data: { isRevoked: true },
         });
-
-        if (!user || !user.isActive) {
-          throw new ForbiddenError(
-            'User account is inactive or has been suspended',
-            ErrorCode.FORBIDDEN_ACCESS
-          );
-        }
-
-        const storeId = user.sellerProfile?.store?.id;
-
-        // Issue new access token linked to the same session family
-        const { token: newAccessToken, expiresInSeconds } = TokenService.generateAccessToken({
-          sub: user.id,
-          email: user.email,
-          role: user.role,
-          storeId,
+        const accessTtl = TokenService.computeRemainingTtlSeconds(undefined);
+        const outboxEventId = await AuthOutboxService.enqueue(tx, 'REDIS_REVOKE_FAMILY', {
           familyId: existingToken.familyId,
+          expiresAt: new Date(Date.now() + accessTtl * 1000).toISOString(),
         });
-
-        // Issue new opaque refresh token
-        const { token: newRefreshToken, expiresAt: newExpiresAt } =
-          TokenService.generateRefreshToken();
-
-        // Persist new hashed refresh token within the same family
-        await tx.refreshToken.create({
-          data: {
-            userId: user.id,
-            tokenHash: TokenService.hashToken(newRefreshToken),
-            familyId: existingToken.familyId,
-            expiresAt: newExpiresAt,
-            userAgent: meta?.userAgent || existingToken.userAgent,
-            ipAddress: meta?.ipAddress || existingToken.ipAddress,
-          },
-        });
-
         return {
+          outcome: 'REUSE_DETECTED' as const,
+          familyId: existingToken.familyId,
+          userId: existingToken.userId,
+          outboxEventId,
+        };
+      }
+
+      const storeId = user.sellerProfile?.store?.id;
+
+      // Issue new access token carrying durable familyId and tokenVersion
+      const { token: newAccessToken, expiresInSeconds } = TokenService.generateAccessToken({
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        storeId,
+        familyId: existingToken.familyId,
+        tokenVersion: user.tokenVersion,
+      });
+
+      // Issue new opaque refresh token
+      const { token: newRefreshToken, expiresAt: newExpiresAt } =
+        TokenService.generateRefreshToken();
+
+      // Update family expiry if needed and persist replacement refresh token
+      if (newExpiresAt > family.expiresAt) {
+        await tx.sessionFamily.update({
+          where: { id: family.id },
+          data: { expiresAt: newExpiresAt },
+        });
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: TokenService.hashToken(newRefreshToken),
+          familyId: existingToken.familyId,
+          expiresAt: newExpiresAt,
+          userAgent: meta?.userAgent || tokenRecord.userAgent,
+          ipAddress: meta?.ipAddress || tokenRecord.ipAddress,
+        },
+      });
+
+      return {
+        outcome: 'ROTATED' as const,
+        tokenVersion: user.tokenVersion,
+        expiresInSeconds,
+        data: {
           user: this.sanitizeUser(user),
           tokens: {
             accessToken: newAccessToken,
@@ -467,71 +567,166 @@ export class AuthService {
             expiresIn: expiresInSeconds,
             tokenType: 'Bearer' as const,
           },
-        };
+        },
+      };
+    });
+
+    if (txOutcome.outcome === 'REUSE_DETECTED') {
+      logger.error('CRITICAL: Refresh token reuse detected! Family revoked durably.', {
+        userId: txOutcome.userId,
+        familyId: txOutcome.familyId,
       });
 
-      logger.info('Refresh token rotated successfully', { userId: result.user.id });
-      return result;
-    } catch (err) {
-      if (err instanceof ConcurrencyReuseDetectedError) {
-        // Handle concurrent rotation conflict: revoke the whole family immediately
-        await prisma.refreshToken.updateMany({
-          where: { familyId: err.familyId },
-          data: { isRevoked: true },
-        });
-        await TokenService.revokeSession(err.familyId);
+      await AuthOutboxService.processEventsByIds([txOutcome.outboxEventId]);
 
-        logger.error(
-          'CRITICAL: Concurrent refresh token rotation detected! Revoked entire family.',
-          {
-            familyId: err.familyId,
-          }
-        );
-
-        throw new UnauthorizedError(
-          'Refresh token reuse detected. All active sessions in this family have been terminated for security.',
-          ErrorCode.TOKEN_REUSE_DETECTED
-        );
-      }
-      throw err;
+      throw new UnauthorizedError(
+        'Refresh token reuse detected. All active sessions in this family have been terminated for security.',
+        ErrorCode.TOKEN_REUSE_DETECTED
+      );
     }
+
+    if (txOutcome.outcome === 'EXPIRED') {
+      throw new UnauthorizedError('Refresh token has expired', ErrorCode.TOKEN_EXPIRED);
+    }
+
+    if (txOutcome.outcome === 'INACTIVE') {
+      throw new ForbiddenError(
+        'User account is inactive or has been suspended',
+        ErrorCode.FORBIDDEN_ACCESS
+      );
+    }
+
+    await TokenService.cacheActiveSessionState({
+      userId: txOutcome.data.user.id,
+      tokenVersion: txOutcome.tokenVersion,
+      isActive: true,
+      familyId: existingToken.familyId,
+      ttlSeconds: txOutcome.expiresInSeconds,
+    });
+
+    logger.info('Refresh token rotated successfully', { userId: txOutcome.data.user.id });
+    return txOutcome.data;
   }
 
   /**
-   * Logs out the current session by revoking the specified refresh token and access token
+   * Logs out the current session durably in PostgreSQL and flushes revocation to Redis via outbox.
+   * Database errors propagate cleanly; never reports success if durable revocation fails.
    */
-  public static async logout(refreshTokenStr?: string, accessTokenJti?: string): Promise<void> {
-    if (accessTokenJti) {
-      await TokenService.revokeAccessToken(accessTokenJti);
+  public static async logout(
+    refreshTokenStr?: string,
+    accessToken?: LogoutAccessTokenContext
+  ): Promise<void> {
+    if (!refreshTokenStr && !accessToken) {
+      return;
     }
 
-    if (!refreshTokenStr) return;
-    try {
-      const tokenHash = TokenService.hashToken(refreshTokenStr.trim());
-      const tokenRecord = await prisma.refreshToken.findUnique({ where: { tokenHash } });
-      if (tokenRecord) {
-        await prisma.refreshToken.updateMany({
-          where: { id: tokenRecord.id, isRevoked: false },
+    const outboxEventIds = await prisma.$transaction(async (tx) => {
+      const eventIds: string[] = [];
+      const now = new Date();
+      const familyIdsToRevoke = new Set<string>();
+      let resolvedUserId = accessToken?.userId;
+
+      if (refreshTokenStr) {
+        const tokenHash = TokenService.hashToken(refreshTokenStr.trim());
+        const tokenRecord = await tx.refreshToken.findUnique({ where: { tokenHash } });
+        if (tokenRecord) {
+          familyIdsToRevoke.add(tokenRecord.familyId);
+          resolvedUserId = resolvedUserId || tokenRecord.userId;
+        }
+      }
+
+      if (accessToken?.familyId) {
+        familyIdsToRevoke.add(accessToken.familyId);
+      }
+
+      const ttlSeconds = TokenService.computeRemainingTtlSeconds(accessToken?.exp);
+      const revocationExpiresAt = new Date(Date.now() + ttlSeconds * 1000);
+
+      for (const familyId of familyIdsToRevoke) {
+        await tx.sessionFamily.updateMany({
+          where: { id: familyId, isRevoked: false },
+          data: { isRevoked: true, revokedAt: now },
+        });
+        await tx.refreshToken.updateMany({
+          where: { familyId, isRevoked: false },
           data: { isRevoked: true },
         });
-        await TokenService.revokeSession(tokenRecord.familyId);
+        const evtId = await AuthOutboxService.enqueue(tx, 'REDIS_REVOKE_FAMILY', {
+          familyId,
+          expiresAt: revocationExpiresAt.toISOString(),
+        });
+        eventIds.push(evtId);
       }
-      logger.info('User session logged out successfully');
-    } catch (err) {
-      logger.warn('Error during session logout', { error: (err as Error).message });
-    }
+
+      if (accessToken?.jti) {
+        const jtiExpiresAt = accessToken.exp
+          ? new Date(accessToken.exp * 1000)
+          : revocationExpiresAt;
+
+        await tx.revokedAccessToken.upsert({
+          where: { jti: accessToken.jti },
+          create: {
+            jti: accessToken.jti,
+            userId: resolvedUserId || null,
+            expiresAt: jtiExpiresAt,
+          },
+          update: {
+            expiresAt: jtiExpiresAt,
+          },
+        });
+
+        const evtId = await AuthOutboxService.enqueue(tx, 'REDIS_REVOKE_JTI', {
+          jti: accessToken.jti,
+          expiresAt: jtiExpiresAt.toISOString(),
+        });
+        eventIds.push(evtId);
+      }
+
+      return eventIds;
+    });
+
+    await AuthOutboxService.processEventsByIds(outboxEventIds);
+    logger.info('User session logged out durably');
   }
 
   /**
-   * Logs out ALL active sessions across all devices for the user
+   * Logs out ALL active sessions across all devices by incrementing User.tokenVersion
+   * and revoking all SessionFamilies and RefreshTokens atomically in PostgreSQL.
    */
   public static async logoutAll(userId: string): Promise<void> {
-    await prisma.refreshToken.updateMany({
-      where: { userId, isRevoked: false },
-      data: { isRevoked: true },
+    const outboxEventId = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+
+      const updatedUser = await tx.user.update({
+        where: { id: userId },
+        data: {
+          tokenVersion: { increment: 1 },
+          sessionsInvalidatedAt: now,
+        },
+        select: { id: true, tokenVersion: true, isActive: true },
+      });
+
+      await tx.sessionFamily.updateMany({
+        where: { userId, isRevoked: false },
+        data: { isRevoked: true, revokedAt: now },
+      });
+
+      await tx.refreshToken.updateMany({
+        where: { userId, isRevoked: false },
+        data: { isRevoked: true },
+      });
+
+      const accessTtl = TokenService.computeRemainingTtlSeconds(undefined);
+      return AuthOutboxService.enqueue(tx, 'REDIS_UPDATE_USER_VERSION', {
+        userId: updatedUser.id,
+        tokenVersion: updatedUser.tokenVersion,
+        isActive: updatedUser.isActive,
+        expiresInSeconds: accessTtl,
+      });
     });
-    await TokenService.revokeAllUserSessions(userId);
-    logger.info('All sessions revoked for user', { userId });
+
+    await AuthOutboxService.processEventsByIds([outboxEventId]);
+    logger.info('All sessions revoked durably for user', { userId });
   }
 
   /**

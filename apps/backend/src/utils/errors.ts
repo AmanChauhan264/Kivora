@@ -71,3 +71,12 @@ export class TooManyRequestsError extends AppError {
     super(message, HttpStatus.TOO_MANY_REQUESTS, errorCode);
   }
 }
+
+export class ServiceUnavailableError extends AppError {
+  constructor(
+    message = 'Service temporarily unavailable',
+    errorCode: ErrorCodeType = ErrorCode.SERVICE_UNAVAILABLE
+  ) {
+    super(message, HttpStatus.SERVICE_UNAVAILABLE, errorCode);
+  }
+}

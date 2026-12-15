@@ -10,6 +10,7 @@ export interface JwtAccessPayload {
   token_type: 'access';
   jti: string;
   familyId?: string;
+  tokenVersion: number;
   iat?: number;
   exp?: number;
   iss?: string;
@@ -83,6 +84,7 @@ export interface AuthenticatedUser {
   storeId?: string;
   jti?: string;
   familyId?: string;
+  tokenVersion?: number;
 }
 
 // Extend Express Request

@@ -2,13 +2,14 @@ import { Request, Response, NextFunction } from 'express';
 import { env } from '../../config/env';
 import { ApiResponseBuilder } from '../../utils/api-response';
 import { HttpStatus } from '../../constants/http-status';
-import { AuthService } from './auth.service';
+import { AuthService, type LogoutAccessTokenContext } from './auth.service';
 import { TokenService } from './token.service';
 import { BadRequestError } from '../../utils/errors';
 import { ErrorCode } from '../../constants/error-codes';
 
 export class AuthController {
   private static readonly REFRESH_COOKIE_NAME = 'kivora_refresh_token';
+  private static readonly ACCESS_COOKIE_NAME = 'kivora_access_token';
 
   /**
    * Helper to set secure HttpOnly refresh token cookie
@@ -24,19 +25,25 @@ export class AuthController {
   }
 
   /**
-   * Helper to clear refresh token cookie
+   * Helper to clear refresh and access cookies using matching attributes
    */
-  private static clearRefreshCookie(res: Response): void {
+  private static clearAuthCookies(res: Response): void {
     res.clearCookie(this.REFRESH_COOKIE_NAME, {
       httpOnly: true,
       secure: env.NODE_ENV === 'production',
       sameSite: env.NODE_ENV === 'production' ? 'strict' : 'lax',
       path: '/api/v1/auth',
     });
+    res.clearCookie(this.ACCESS_COOKIE_NAME, {
+      httpOnly: true,
+      secure: env.NODE_ENV === 'production',
+      sameSite: env.NODE_ENV === 'production' ? 'strict' : 'lax',
+      path: '/',
+    });
   }
 
   /**
-   * Extracts client request metadata (IP and User-Agent)
+   * Extracts client request metadata (IP and User-Agent) relying exclusively on Express req.ip
    */
   private static getClientMeta(req: Request): { userAgent?: string; ipAddress?: string } {
     const userAgent = req.headers['user-agent'];
@@ -133,36 +140,47 @@ export class AuthController {
       ApiResponseBuilder.success(res, data, HttpStatus.OK, 'Token rotated successfully');
     } catch (err) {
       // Clear cookie on refresh error to prevent browser retry loops
-      AuthController.clearRefreshCookie(res);
+      AuthController.clearAuthCookies(res);
       next(err);
     }
   }
 
   /**
    * POST /api/v1/auth/logout
+   * Extracts access-token jti from both Authorization Bearer and kivora_access_token cookie.
    */
   public static async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const token = req.body?.refreshToken || req.cookies?.[AuthController.REFRESH_COOKIE_NAME];
+      const refreshToken =
+        req.body?.refreshToken || req.cookies?.[AuthController.REFRESH_COOKIE_NAME];
 
-      let accessTokenJti: string | undefined;
+      let rawAccessToken: string | undefined;
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith('Bearer ')) {
+        rawAccessToken = authHeader.substring(7).trim();
+      } else if (req.cookies?.[AuthController.ACCESS_COOKIE_NAME]) {
+        rawAccessToken = req.cookies[AuthController.ACCESS_COOKIE_NAME];
+      }
+
+      let accessTokenContext: LogoutAccessTokenContext | undefined;
+      if (rawAccessToken) {
         try {
-          const rawToken = authHeader.substring(7).trim();
-          const decoded = TokenService.verifyAccessToken(rawToken);
-          accessTokenJti = decoded.jti;
-          if (decoded.familyId) {
-            await TokenService.revokeSession(decoded.familyId);
-          }
+          const decoded = TokenService.verifyAccessToken(rawAccessToken);
+          accessTokenContext = {
+            jti: decoded.jti,
+            familyId: decoded.familyId,
+            userId: decoded.sub,
+            exp: decoded.exp,
+          };
         } catch {
-          // Token may already be expired or invalid, proceed with refresh token logout
+          // Access token may already be expired/invalid; continue revoking refreshToken if present
         }
       }
 
-      await AuthService.logout(token, accessTokenJti);
+      await AuthService.logout(refreshToken, accessTokenContext);
 
-      AuthController.clearRefreshCookie(res);
+      // Clear cookies ONLY after durable database revocation succeeds
+      AuthController.clearAuthCookies(res);
 
       ApiResponseBuilder.success(
         res,
@@ -183,7 +201,7 @@ export class AuthController {
       const userId = req.user!.userId;
       await AuthService.logoutAll(userId);
 
-      AuthController.clearRefreshCookie(res);
+      AuthController.clearAuthCookies(res);
 
       ApiResponseBuilder.success(
         res,
