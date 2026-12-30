@@ -1,0 +1,17 @@
+node_modules
+.pnpm-store
+.git
+.gitignore
+.next
+.expo
+.turbo
+dist
+coverage
+*.log
+.env
+.env.*
+!.env.example
+*.md
+apps/mobile
+apps/seller-web
+apps/admin-web
