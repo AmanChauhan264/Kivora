@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '@prisma/client';
 import { prisma } from '../config/database';
-import { ForbiddenError, UnauthorizedError } from '../utils/errors';
+import { BadRequestError, ForbiddenError, UnauthorizedError } from '../utils/errors';
 import { ErrorCode } from '../constants/error-codes';
 
 /**
@@ -96,13 +96,24 @@ export function requireStoreOwnership(paramName = 'storeId') {
       return next();
     }
 
-    // Extract target storeId from params, body, or query
+    // Extract target storeId from params, body, or query safely
+    const bodyObj =
+      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : undefined;
+    const paramValue = req.params[paramName];
+    const bodyValue = bodyObj?.[paramName];
+    const queryValue = req.query[paramName];
     const targetStoreId =
-      req.params[paramName] || req.body[paramName] || (req.query[paramName] as string);
+      typeof paramValue === 'string' && paramValue.trim().length > 0
+        ? paramValue.trim()
+        : typeof bodyValue === 'string' && bodyValue.trim().length > 0
+          ? bodyValue.trim()
+          : typeof queryValue === 'string' && queryValue.trim().length > 0
+            ? queryValue.trim()
+            : undefined;
 
     if (!targetStoreId) {
       return next(
-        new ForbiddenError('Target store identifier missing from request', ErrorCode.BAD_REQUEST)
+        new BadRequestError('Target store identifier missing from request', ErrorCode.BAD_REQUEST)
       );
     }
 
