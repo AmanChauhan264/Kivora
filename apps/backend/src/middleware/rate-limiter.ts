@@ -11,44 +11,64 @@ interface RateLimiterOptions {
   prefix: string;
 }
 
-// In-memory fallback map if Redis is offline
+const MAX_MEMORY_ENTRIES = 10_000;
 const memoryStore = new Map<string, { count: number; resetAt: number }>();
 
+const ATOMIC_RATE_LIMIT_LUA = `
+local current = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if current == 1 or ttl == -1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+  ttl = tonumber(ARGV[1])
+end
+return { current, ttl }
+`;
+
+function pruneMemoryStore(now: number): void {
+  for (const [key, entry] of memoryStore.entries()) {
+    if (entry.resetAt <= now) {
+      memoryStore.delete(key);
+    }
+  }
+  while (memoryStore.size >= MAX_MEMORY_ENTRIES) {
+    const oldestKey = memoryStore.keys().next().value;
+    if (!oldestKey) break;
+    memoryStore.delete(oldestKey);
+  }
+}
+
 /**
- * Creates a rate limiting middleware using Redis with in-memory fallback
+ * Creates a rate limiting middleware using atomic Redis Lua script with bounded in-memory fallback
  */
 export function createRateLimiter(options: RateLimiterOptions) {
   const { windowSeconds, maxRequests, prefix } = options;
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    // Determine client identifier (using Express req.ip configured with trusted reverse proxy)
     const ip = req.ip || req.socket.remoteAddress || '127.0.0.1';
-
     const key = `ratelimit:${prefix}:${ip}`;
 
     try {
       const client = RedisService.getClient();
 
-      // Check if Redis is ready
       if (client.status === 'ready') {
-        const multi = client.multi();
-        multi.incr(key);
-        multi.ttl(key);
-        const results = await multi.exec();
+        const result = (await client.eval(
+          ATOMIC_RATE_LIMIT_LUA,
+          1,
+          key,
+          String(windowSeconds)
+        )) as [number, number];
 
-        if (results && results[0] && results[1]) {
-          const count = results[0][1] as number;
-          let ttl = results[1][1] as number;
-
-          // If key was just created without TTL, set TTL
-          if (ttl === -1) {
-            await client.expire(key, windowSeconds);
-            ttl = windowSeconds;
-          }
+        if (
+          Array.isArray(result) &&
+          typeof result[0] === 'number' &&
+          typeof result[1] === 'number'
+        ) {
+          const count = result[0];
+          const ttl = Math.max(1, result[1]);
 
           res.setHeader('RateLimit-Limit', maxRequests);
           res.setHeader('RateLimit-Remaining', Math.max(0, maxRequests - count));
-          res.setHeader('RateLimit-Reset', Math.max(1, ttl));
+          res.setHeader('RateLimit-Reset', ttl);
 
           if (count > maxRequests) {
             res.setHeader('Retry-After', ttl);
@@ -66,16 +86,18 @@ export function createRateLimiter(options: RateLimiterOptions) {
         }
       }
     } catch (redisErr) {
-      logger.warn('Redis rate limiter encountered error, falling back to memory store', {
+      logger.warn('Redis rate limiter encountered error, falling back to bounded memory store', {
         error: (redisErr as Error).message,
       });
     }
 
-    // In-memory fallback
     const now = Date.now();
     const memoryRecord = memoryStore.get(key);
 
-    if (!memoryRecord || memoryRecord.resetAt < now) {
+    if (!memoryRecord || memoryRecord.resetAt <= now) {
+      if (memoryStore.size >= MAX_MEMORY_ENTRIES) {
+        pruneMemoryStore(now);
+      }
       memoryStore.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
       res.setHeader('RateLimit-Limit', maxRequests);
       res.setHeader('RateLimit-Remaining', maxRequests - 1);
@@ -84,7 +106,7 @@ export function createRateLimiter(options: RateLimiterOptions) {
     }
 
     memoryRecord.count += 1;
-    const remainingTtlSeconds = Math.ceil((memoryRecord.resetAt - now) / 1000);
+    const remainingTtlSeconds = Math.max(1, Math.ceil((memoryRecord.resetAt - now) / 1000));
 
     res.setHeader('RateLimit-Limit', maxRequests);
     res.setHeader('RateLimit-Remaining', Math.max(0, maxRequests - memoryRecord.count));
@@ -110,21 +132,26 @@ export function createRateLimiter(options: RateLimiterOptions) {
   };
 }
 
-// Pre-configured rate limiters
 export const loginRateLimiter = createRateLimiter({
-  windowSeconds: 15 * 60, // 15 minutes
-  maxRequests: 10, // 10 attempts per 15 minutes per IP
+  windowSeconds: 15 * 60,
+  maxRequests: 10,
   prefix: 'login',
 });
 
 export const registerRateLimiter = createRateLimiter({
-  windowSeconds: 60 * 60, // 1 hour
-  maxRequests: 15, // 15 registrations per hour per IP
+  windowSeconds: 60 * 60,
+  maxRequests: 15,
   prefix: 'register',
 });
 
 export const refreshRateLimiter = createRateLimiter({
-  windowSeconds: 15 * 60, // 15 minutes
-  maxRequests: 30, // 30 refresh requests per 15 minutes
+  windowSeconds: 15 * 60,
+  maxRequests: 30,
   prefix: 'refresh',
+});
+
+export const generalApiRateLimiter = createRateLimiter({
+  windowSeconds: 60,
+  maxRequests: 120,
+  prefix: 'api',
 });

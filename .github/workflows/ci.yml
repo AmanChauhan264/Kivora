@@ -1,0 +1,101 @@
+name: Kivora CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres-test:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: kivora_test
+          POSTGRES_PASSWORD: kivora_test_ci_only
+          POSTGRES_DB: kivora_test_db
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U kivora_test -d kivora_test_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis-test:
+        image: redis:7-alpine
+        command: redis-server --requirepass kivora_test_redis_ci_only
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli -a kivora_test_redis_ci_only ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://kivora_test:kivora_test_ci_only@localhost:5433/kivora_test_db?schema=public
+      REDIS_URL: redis://:kivora_test_redis_ci_only@localhost:6380
+      JWT_ACCESS_SECRET: kivora_ci_isolated_access_secret_min_32_chars_a
+      JWT_REFRESH_SECRET: kivora_ci_isolated_refresh_secret_min_32_chars_b
+      TRUST_PROXY: 'false'
+      PAYMENT_PROVIDER: mock
+      MOCK_PAYMENT_WEBHOOK_SECRET: kivora_ci_mock_webhook_secret_123456
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate Prisma schema & generate client
+        run: |
+          pnpm --filter @kivora/backend prisma:validate
+          pnpm --filter @kivora/backend prisma:generate
+
+      - name: Deploy migrations to isolated CI database
+        run: pnpm --filter @kivora/backend prisma:deploy
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Type-check all workspaces
+        run: pnpm type-check
+
+      - name: Build shared packages & backend & web dashboards
+        run: |
+          pnpm --filter @kivora/types build
+          pnpm --filter @kivora/validation build
+          pnpm --filter @kivora/ui build
+          pnpm --filter @kivora/backend build
+          pnpm --filter @kivora/seller-web build
+          pnpm --filter @kivora/admin-web build
+
+      - name: Run frontend unit tests
+        run: |
+          pnpm --filter @kivora/seller-web test
+          pnpm --filter @kivora/admin-web test
+          pnpm --filter @kivora/mobile test
+
+      - name: Run backend integration & unit test suite (isolated DB + Redis)
+        run: pnpm --filter @kivora/backend test

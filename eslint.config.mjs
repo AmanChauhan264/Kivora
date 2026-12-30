@@ -7,9 +7,12 @@ export default [
       '**/dist/**',
       '**/node_modules/**',
       '**/.turbo/**',
+      '**/.next/**',
+      '**/.expo/**',
       '**/coverage/**',
       '**/*.d.ts',
       '**/pnpm-lock.yaml',
+      '**/next-env.d.ts',
     ],
   },
   {

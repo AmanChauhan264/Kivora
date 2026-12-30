@@ -1,0 +1,59 @@
+# Kivora Isolated Test Infrastructure (NOT started automatically)
+# Uses ephemeral tmpfs storage and dedicated ports/credentials so development
+# PostgreSQL/Redis containers and volumes are never touched.
+#
+# Usage (after owner approval):
+#   docker compose -f docker-compose.test.yml up -d
+#   # Run migrations & tests against DATABASE_URL=postgresql://kivora_test:kivora_test_only@localhost:5433/kivora_test_db?schema=public
+#   # and REDIS_URL=redis://:kivora_test_redis_only@localhost:6380
+#   docker compose -f docker-compose.test.yml down
+
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: kivora-postgres-test
+    ports:
+      - '5433:5432'
+    environment:
+      POSTGRES_USER: kivora_test
+      POSTGRES_PASSWORD: kivora_test_only
+      POSTGRES_DB: kivora_test_db
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U kivora_test -d kivora_test_db']
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks:
+      - kivora-test-network
+
+  redis-test:
+    image: redis:7-alpine
+    container_name: kivora-redis-test
+    ports:
+      - '6380:6379'
+    command:
+      [
+        'redis-server',
+        '--save',
+        '',
+        '--appendonly',
+        'no',
+        '--requirepass',
+        'kivora_test_redis_only',
+      ]
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ['CMD', 'redis-cli', '-a', 'kivora_test_redis_only', 'ping']
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks:
+      - kivora-test-network
+
+networks:
+  kivora-test-network:
+    name: kivora-test-network
+    driver: bridge

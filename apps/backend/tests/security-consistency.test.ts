@@ -64,8 +64,8 @@ describe('Phase 3.3 Security Consistency Integration Suite', { timeout: 45000 },
       expect(revokedRes.body.error.code).toBe('TOKEN_EXPIRED');
 
       // If BOTH Redis AND PostgreSQL fail, system MUST fail-closed with HTTP 503
-      const userSpy = vi
-        .spyOn(prisma.user, 'findUnique')
+      const txSpy = vi
+        .spyOn(prisma, '$transaction')
         .mockRejectedValueOnce(new Error('Simulated PostgreSQL outage'));
       try {
         const outageRes = await request(app)
@@ -74,7 +74,7 @@ describe('Phase 3.3 Security Consistency Integration Suite', { timeout: 45000 },
         expect(outageRes.status).toBe(503);
         expect(outageRes.body.error.code).toBe('SERVICE_UNAVAILABLE');
       } finally {
-        userSpy.mockRestore();
+        txSpy.mockRestore();
       }
     } finally {
       (client as unknown as { status: string }).status = originalStatus;

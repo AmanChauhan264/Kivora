@@ -1,239 +1,144 @@
 # Kivora — Multi-Vendor E-Commerce Marketplace
 
-> **Kivora** is an enterprise-grade, multi-vendor e-commerce marketplace platform engineered for Android, iOS, and the modern web. Built with an emphasis on data integrity, high concurrency, clean domain-driven architecture, and an exceptional user experience.
+**Kivora** is a full-stack multi-vendor marketplace monorepo built with **Express + TypeScript + PostgreSQL + Prisma + Redis** on the backend, **Next.js 14 App Router** for Seller & Admin dashboards, and **Expo 52 + React Native (Expo Router)** for the Customer mobile application.
 
 ---
 
-## 1. Product Overview
+## Architecture Overview
 
-Kivora connects buyers, independent sellers, and platform administrators through a unified ecosystem powered by a centralized backend engine.
-
-- **Customer Mobile Application (Android & iOS):** Built with React Native & Expo (Expo Router v3). Offers modern shopping ergonomics, category exploration, variant selection, unified multi-vendor checkout, offline-first catalog caching, and real-time order tracking.
-- **Seller Web Dashboard:** Built with Next.js 14+ & Tailwind CSS. Enables merchants to manage storefronts, configure product variant matrices, monitor stock, fulfill individual sub-orders, and track double-entry earnings and payouts.
-- **Admin Web Dashboard:** Built with Next.js 14+ & Tailwind CSS. Empowers platform administrators to supervise marketplace operations, audit KYC applications, manage commissions, inspect orders, and oversee dispute settlements and batch payouts.
-- **Centralized Backend API:** High-throughput Node.js + Express + TypeScript service backed by PostgreSQL (Prisma ORM), Redis for distributed locking and atomic stock reservations, and Socket.IO for real-time order state distribution.
-
----
-
-## 2. Technology Stack
-
-### Mobile Application
-
-- **Framework:** React Native with Expo (Managed Workflow, Expo Router v3)
-- **Language:** TypeScript
-- **State Management:** Redux Toolkit (client UI state) & TanStack Query v5 (persistent server cache & synchronization)
-- **Offline Storage:** `react-query-persist-client` with `AsyncStorage` / `MMKV`
-- **Security:** Hardware-backed `Expo SecureStore` (iOS Keychain / Android Keystore) for refresh tokens
-- **Design & Typography:** Custom design system featuring **Baloo Bhai 2** typography and Kivora brand tokens
-
-### Backend Service
-
-- **Runtime & Framework:** Node.js, Express.js, TypeScript
-- **Database & ORM:** PostgreSQL 16, Prisma ORM
-- **Cache & Concurrency:** Redis 7 (distributed locking, stock reservation TTL, rate limiting, pub/sub)
-- **Real-Time Communication:** Socket.IO with `@socket.io/redis-adapter`
-- **Payment Processing:** Razorpay (Order creation, webhook signature verification, automated refunds, escrow settlement)
-- **Payment Processing:** Razorpay (Order creation, webhook signature verification, automated refunds, centralized settlement clearing)
-- **Media Management:** Cloudinary (Signed direct uploads, dynamic CDN image optimization)
-- **Validation & Security:** Zod, Argon2/Bcrypt, JWT (Access & Refresh token family rotation)
-
-### Web Dashboards (Seller & Admin)
-
-- **Framework:** Next.js 14+ (App Router, Server & Client Components)
-- **Styling:** Tailwind CSS with Kivora brand design tokens
-- **Data Fetching:** TanStack Query, Next.js Server Actions / Route Handlers
-- **Components:** Reusable design system (`@kivora/ui`)
-
-### Monorepo & Tooling
-
-- **Package Manager:** `pnpm` workspaces (v9.x)
-- **Build Orchestration:** Turborepo (v2.x)
-- **Containerization:** Docker & Docker Compose (PostgreSQL 16, Redis 7)
-- **Code Quality:** TypeScript 5.x, ESLint 8.x (Flat Config), Prettier 3.x
-
----
-
-## 3. Brand Identity & Design System
-
-Kivora uses a distinct brand palette designed to evoke warmth, craftsmanship, and modern digital commerce elegance:
-
-- **Primary Brown:** `#3B2418` — Headers, primary text, brand emblems, dark surface elements
-- **Cream:** `#F2E8DA` — Dominant background, surface canvas, card containers
-- **Baby Blue:** `#8EC5FF` — Interactive accents, primary action buttons, highlights, selection indicators
-- **Typography:** **Baloo Bhai 2** across all mobile screens and web dashboards
-
-> **Accessibility Standard:** Baby Blue (`#8EC5FF`) has high luminance. All interactive buttons and badges using `#8EC5FF` backgrounds feature **Primary Brown (`#3B2418`) text**, achieving an **8.5:1 contrast ratio** exceeding WCAG AAA standards.
-
----
-
-## 4. Key Architectural Mechanisms
-
-### 4.1 Two-Tier Inventory Concurrency Engine
-
-1. **Tier 1 (Redis Fast Lock):** Reserves stock atomically using Lua scripts with a 15-minute TTL during customer checkout intent (`AVAILABLE` → `RESERVED`).
-2. **Tier 2 (PostgreSQL Atomic Commit):** When the verified payment webhook arrives, stock is permanently decremented via an ACID database transaction with atomic conditional update (`WHERE quantity >= $requested_qty`). If rows affected == 0, the transaction aborts and initiates an automated refund (`RESERVED` → `COMMITTED`).
-3. **Reconciliation Worker:** Periodic background cron clears expired reservations and reconciles Redis cache with PostgreSQL.
-
-### 4.2 Payment State Machine & Webhook Idempotency
-
-- **Payment States:** `CREATED` → `PENDING` → `CAPTURED` → `PARTIALLY_REFUNDED` / `REFUNDED` / `FAILED`.
-- **Authoritative Webhook:** Order fulfillment triggers strictly from verified Razorpay `payment.captured` webhooks (HMAC-SHA256 signature verification).
-- **Idempotency Safeguard:** Event IDs are recorded in `ProcessedWebhook` table to acknowledge duplicates without double-processing.
-- **Escrow Settlement:** Customer payments are held centrally in the platform escrow account. No automated marketplace split payments are used. Seller disbursements occur in controlled batch cycles after the 7-day return window.
-- **Settlement Clearing & Holdback:** Customer payments are collected centrally into the platform settlement account. No automated marketplace split payments are used. Seller disbursements occur via double-entry ledger batch cycles after the 7-day return cooling-off window.
-
-### 4.3 Multi-Vendor Order Splitting & Rollup
-
-- Single parent `Order` splits into autonomous `SellerOrder` records for each merchant.
-- Each seller fulfills independently (`CONFIRMED` → `PROCESSING` → `SHIPPED` → `DELIVERED`).
-- Seller-specific cancellations trigger partial refunds via Razorpay without disrupting other vendors' sub-orders.
-- Customer receives a consolidated order view with independent package tracking timelines.
-
-### 4.4 Double-Entry Seller Ledger & Commission Engine
-
-- Immutable `SellerLedgerEntry` records all credits (order earnings), debits (platform commission, 18% GST on commission, refund reversals), and payouts.
-- Commission is calculated on gross item subtotal. Net seller earnings are held in `pendingBalance` until the customer return window expires, moving to `availableBalance` for payout.
-
----
-
-## 5. Monorepo Structure
-
+```mermaid
+flowchart LR
+  Mobile["Customer Mobile<br/>(Expo 52 / Expo Router :8081)"] --> API["Kivora Backend API<br/>(Express + TS :5000/api/v1)"]
+  Seller["Seller Studio<br/>(Next.js 14 :3000)"] --> API
+  Admin["Admin Console<br/>(Next.js 14 :3001)"] --> API
+  API --> PG[("PostgreSQL 16<br/>Authoritative Source of Truth")]
+  API --> Redis[("Redis 7<br/>Atomic Rate Limiting & Outbox")]
+  API --> Pay["Payment Provider<br/>(Mock Dev/Test | Razorpay TEST)"]
 ```
-kivora/
-├── apps/
-│   ├── backend/          # Node.js Express API service
-│   ├── mobile/           # React Native Expo mobile application
-│   ├── seller-web/       # Next.js merchant dashboard
-│   └── admin-web/        # Next.js platform administrator dashboard
-├── packages/
-│   ├── types/            # Shared TypeScript domain models & DTOs
-│   ├── validation/       # Shared Zod validation schemas
-│   ├── config/           # Shared Tailwind, ESLint, and TS configurations
-│   └── ui/               # Shared design tokens & web UI components
-├── docs/
-│   ├── architecture/     # System blueprints, data models, workflows
-│   └── api/              # API contracts and specifications
-├── docker-compose.yml    # Local development infrastructure (PostgreSQL 16, Redis 7)
-├── package.json          # Monorepo root configuration
-├── pnpm-workspace.yaml   # pnpm workspace definition
-├── turbo.json            # Turborepo task pipeline configuration
-├── tsconfig.base.json    # Base TypeScript strict compiler options
-└── eslint.config.mjs     # Monorepo-wide ESLint configuration
+
+- **Brand Palette:** Primary Brown `#3B2418` · Warm Cream `#F2E8DA` · Baby Blue `#8EC5FF` · **Baloo Bhai 2** typography.
+- **PostgreSQL-Authoritative Security:** Every protected request verifies user status, `tokenVersion`, `SessionFamily` ownership/revocation, and `RevokedAccessToken` inside a `RepeatableRead` snapshot. Fails closed with HTTP `503` if PostgreSQL is unreachable.
+- **Inventory Consistency:** Row-locked conditional `UPDATE` prevents overselling under concurrent checkouts; SQL `CHECK` constraints enforce non-negative and valid reservation invariants.
+- **Double-Entry Accounting:** Balanced immutable `JournalTransaction` / `JournalEntry` rows with SQL immutability and currency-match triggers; `SellerLedgerEntry` and `StoreBalance` are reconciled projections.
+- **Payment Safety:** Raw-body HMAC-SHA256 webhooks, durable `ProcessedWebhook` idempotency, late-payment reconciliation flags, and row-locked refund/payout limits. `MockPaymentProvider` and simulated payouts are **hard-blocked in production**.
+
+---
+
+## Monorepo Structure
+
+| Workspace             | Stack                                                            | Dev Port | Purpose                                                    |
+| --------------------- | ---------------------------------------------------------------- | -------- | ---------------------------------------------------------- |
+| `apps/backend`        | Express, TypeScript, Prisma 5.22, PostgreSQL, Redis, Zod         | `5000`   | Core marketplace, auth, payments, accounting, dashboards   |
+| `apps/seller-web`     | Next.js 14 App Router, Tailwind, TanStack Query, RHF, Recharts   | `3000`   | Seller Studio (12 routes)                                  |
+| `apps/admin-web`      | Next.js 14 App Router, Tailwind, TanStack Query, RHF, Recharts   | `3001`   | Admin Console (12 routes)                                  |
+| `apps/mobile`         | Expo 52, Expo Router, Redux Toolkit, TanStack Query, SecureStore | `8081`   | Customer Mobile App (5 tabs + 9 stack screens)             |
+| `packages/types`      | TypeScript                                                       | —        | Shared API & domain contracts                              |
+| `packages/validation` | Zod                                                              | —        | Shared validation schemas                                  |
+| `packages/ui`         | TypeScript                                                       | —        | Design tokens, formatters, single-flight `KivoraApiClient` |
+| `packages/config`     | TypeScript / ESLint                                              | —        | Shared workspace configuration                             |
+
+---
+
+## Quick Start — Isolated Local Demo (Windows PowerShell)
+
+### One-command launch (after setting a demo password)
+
+```powershell
+pnpm install --frozen-lockfile
+.\scripts\start-demo.ps1 -DemoPassword "ChooseStrongDemoPass123!"
+```
+
+This starts isolated PostgreSQL (`5433`) and Redis (`6380`), applies migrations, runs the idempotent demo seed, and launches Backend (`:5000`), Seller Web (`:3000`), and Admin Web (`:3001`) **without touching development databases on `5432`/`6379`**.
+
+### Manual startup
+
+```powershell
+# 1. Start isolated test/demo infrastructure
+docker compose -f docker-compose.test.yml up -d
+
+# 2. Deploy migrations & seed demo data on port 5433
+$env:DATABASE_URL='postgresql://kivora_test:kivora_test_only@localhost:5433/kivora_test_db?schema=public'
+$env:REDIS_URL='redis://:kivora_test_redis_only@localhost:6380'
+$env:JWT_ACCESS_SECRET='kivora_isolated_demo_access_secret_min_32_chars_a'
+$env:JWT_REFRESH_SECRET='kivora_isolated_demo_refresh_secret_min_32_chars_b'
+$env:TRUST_PROXY='false'
+$env:PAYMENT_PROVIDER='mock'
+$env:MOCK_PAYMENT_WEBHOOK_SECRET='kivora_demo_mock_webhook_secret_123456'
+$env:CORS_ORIGIN='http://localhost:3000,http://localhost:3001,http://localhost:3002'
+pnpm --filter @kivora/backend prisma:deploy
+pnpm --filter @kivora/backend prisma:generate
+
+# 3. Run services in separate terminals
+pnpm --filter @kivora/backend dev        # http://localhost:5000/api/v1/health
+pnpm --filter @kivora/seller-web dev     # http://localhost:3000
+pnpm --filter @kivora/admin-web dev      # http://localhost:3001
+pnpm --filter @kivora/mobile dev         # Expo Metro on :8081
+```
+
+### Physical Android Device & Emulator Networking
+
+- **Android Emulator:** Set `EXPO_PUBLIC_API_BASE_URL=http://10.0.2.2:5000/api/v1` in `apps/mobile/.env`.
+- **Physical Phone (same Wi-Fi):** Run `ipconfig`, copy your IPv4 address, set `EXPO_PUBLIC_API_BASE_URL=http://<YOUR_LAN_IP>:5000/api/v1`, then run `pnpm --filter @kivora/mobile dev --clear`.
+
+### Shutdown
+
+```powershell
+# Stop Node/Next/Expo terminals with Ctrl+C, then stop isolated test containers:
+docker compose -f docker-compose.test.yml down
 ```
 
 ---
 
-## 6. Shared Packages (`packages/*`)
+## Testing & Verification
 
-- **`@kivora/types`**: Pure TypeScript leaf package containing domain models, request/response DTOs, enums (`UserRole`, `OrderStatus`, `SellerOrderStatus`, `PaymentStatus`, `StoreStatus`, `LedgerEntryType`), standardized API response interfaces (`ApiResponse<T>`), and real-time Socket event schemas.
-- **`@kivora/validation`**: Reusable Zod schemas for input validation across client and server (auth, address, product, store, order, payments).
-- **`@kivora/ui`**: Centralized framework-agnostic design tokens (colors, typography, spacing, border radii, shadows, accessibility conventions) and shared web component style presets.
-- **`@kivora/config`**: Base presets for ESLint, TypeScript (`base.json`, `node.json`, `react.json`), and Tailwind CSS (`tailwind.config.js`).
+```powershell
+# Run all 12 backend test files (85 tests) against isolated 5433/6380
+$env:DATABASE_URL='postgresql://kivora_test:kivora_test_only@localhost:5433/kivora_test_db?schema=public'
+$env:REDIS_URL='redis://:kivora_test_redis_only@localhost:6380'
+$env:JWT_ACCESS_SECRET='kivora_isolated_test_access_secret_min_32_chars_a'
+$env:JWT_REFRESH_SECRET='kivora_isolated_test_refresh_secret_min_32_chars_b'
+$env:NODE_ENV='test'
+$env:TRUST_PROXY='false'
+$env:PAYMENT_PROVIDER='mock'
+$env:MOCK_PAYMENT_WEBHOOK_SECRET='kivora_test_mock_webhook_secret_123456'
+pnpm --filter @kivora/backend test
 
----
+# Frontend unit tests
+pnpm --filter @kivora/seller-web test
+pnpm --filter @kivora/admin-web test
+pnpm --filter @kivora/mobile test
 
-## 7. Prerequisites & Environment Setup
-
-### System Prerequisites
-
-- **Node.js:** `>= 20.x LTS` (tested on Node 20 / 24)
-- **Package Manager:** `pnpm >= 9.x`
-- **Docker & Docker Compose:** Optional for running local PostgreSQL & Redis containers
-- **Git:** Version 2.x
-
-### Environment File Setup
-
-Copy the root `.env.example` file to create your local `.env`:
-
-```bash
-cp .env.example .env
+# Quality checks
+pnpm type-check
+pnpm lint
+pnpm format:check
 ```
 
 ---
 
-## 8. Local Development & Docker Commands
+## Deployment Overview
 
-Local database (PostgreSQL 16) and caching (Redis 7) services are defined in `docker-compose.yml`.
-
-### Docker Commands
-
-- **Start Services (Detached Mode):**
-  ```bash
-  docker compose up -d
-  ```
-- **Stop Services:**
-  ```bash
-  docker compose down
-  ```
-- **View Container Logs:**
-  ```bash
-  docker compose logs -f
-  # Or inspect specific container:
-  docker compose logs -f postgres
-  docker compose logs -f redis
-  ```
-- **Stop Services & Remove Volumes (Destructive):**
-  ```bash
-  docker compose down -v
-  ```
+- **Seller Web & Admin Web:** Vercel (Root directories: `apps/seller-web` and `apps/admin-web`, Build: `next build`, Env: `NEXT_PUBLIC_API_BASE_URL=https://<api-domain>/api/v1`).
+- **Backend API:** Docker container built from `apps/backend/Dockerfile` on any managed Node/Docker host (Render, Railway, Fly.io, Cloud Run, etc.) with `NODE_ENV=production`, explicit `TRUST_PROXY`, distinct strong `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET`, HTTPS-only `CORS_ORIGIN`, managed PostgreSQL, and managed Redis.
+- **Mobile App:** Expo EAS Build (`npx eas-cli build`) using `EXPO_PUBLIC_API_BASE_URL=https://<api-domain>/api/v1`.
+- **CI Pipeline:** `.github/workflows/ci.yml` runs frozen-lockfile install, Prisma validation/deploy against isolated service containers, lint, Prettier, type-checks, builds, and all backend + frontend test suites.
 
 ---
 
-## 9. Available Workspace Scripts
+## Known Limitations
 
-Run these scripts from the repository root:
-
-| Command             | Description                                                                 |
-| :------------------ | :-------------------------------------------------------------------------- |
-| `pnpm install`      | Installs all monorepo dependencies and links workspace packages.            |
-| `pnpm build`        | Executes cached parallel builds across all packages and apps via Turborepo. |
-| `pnpm type-check`   | Performs strict TypeScript type-checking across all packages and apps.      |
-| `pnpm lint`         | Runs ESLint across all TypeScript and JavaScript files.                     |
-| `pnpm format`       | Formats all source files with Prettier.                                     |
-| `pnpm format:check` | Verifies that all files conform to Prettier formatting rules.               |
-| `pnpm test`         | Runs automated test suites via Turborepo.                                   |
-| `pnpm clean`        | Cleans build artifacts and `dist` directories.                              |
-
-### Backend Database & Development Commands
-
-| Command                                         | Description                                                      |
-| :---------------------------------------------- | :--------------------------------------------------------------- |
-| `pnpm --filter @kivora/backend prisma:generate` | Generates the strongly-typed Prisma Client from `schema.prisma`. |
-| `pnpm --filter @kivora/backend prisma:validate` | Validates the Prisma schema syntax and relations.                |
-| `pnpm --filter @kivora/backend db:migrate`      | Applies pending database migrations via Prisma Migrate.          |
-| `pnpm --filter @kivora/backend db:seed`         | Seeds default categories and platform foundations idempotently.  |
-| `pnpm --filter @kivora/backend test`            | Executes backend Vitest test suites (health, env, errors).       |
-| `pnpm --filter @kivora/backend dev`             | Starts the backend HTTP server in watch mode via `tsx`.          |
-
-### Backend Database & Development Commands
-
-| Command                                         | Description                                                      |
-| :---------------------------------------------- | :--------------------------------------------------------------- |
-| `pnpm --filter @kivora/backend prisma:generate` | Generates the strongly-typed Prisma Client from `schema.prisma`. |
-| `pnpm --filter @kivora/backend prisma:validate` | Validates the Prisma schema syntax and relations.                |
-| `pnpm --filter @kivora/backend db:migrate`      | Applies pending database migrations via Prisma Migrate.          |
-| `pnpm --filter @kivora/backend db:seed`         | Seeds default categories and platform foundations idempotently.  |
-| `pnpm --filter @kivora/backend test`            | Executes backend Vitest test suites (health, env, errors).       |
-| `pnpm --filter @kivora/backend dev`             | Starts the backend HTTP server in watch mode via `tsx`.          |
+- **Payments:** No real-money payments are active. `MockPaymentProvider` is strictly disabled in production (`NODE_ENV=production`). Razorpay TEST MODE requires `rzp_test_*` keys; native Razorpay checkout requires a custom Expo dev build (not Expo Go).
+- **Payouts:** Real bank / RazorpayX disbursements are not implemented; simulated settlement is dev/test only.
+- **Image Storage:** Cloudinary is supported via signed uploads; without credentials, dev-local fallback descriptors and offline SVG placeholders are used.
+- **Notifications:** Uses persistent DB records with REST polling (`30s` on web) rather than Socket.IO.
+- **Native Verification:** Android/iOS emulator and physical-device runs have not yet been executed in CI/this environment.
 
 ---
 
-## 10. Development Roadmap & Milestones
+## Reports & Documentation
 
-- [x] **Phase 0: Architecture & Foundation Planning** — Requirements analysis, system architecture specification, risk analysis, and roadmap establishment.
-- [x] **Phase 1: Monorepo Foundation & Tooling** — Scaffolding `pnpm` workspaces, Turborepo pipeline, shared packages (`@kivora/types`, `@kivora/validation`, `@kivora/config`, `@kivora/ui`), and Docker Compose setup.
-- [x] **Phase 2: Database Architecture & Backend Core** — PostgreSQL schema design in Prisma, migrations, seed data, Express modular structure, and Redis client.
-- [ ] **Phase 3: Authentication & Security Engine** — Multi-role JWT authentication, password hashing, token rotation, and store ownership middleware.
-- [ ] **Phase 4: Product Catalog & Inventory Reservation Engine** — Products, categories, variant matrix generator, Cloudinary integration, and two-tier stock reservation engine.
-- [ ] **Phase 5: Multi-Vendor Orders, Razorpay Payments & Ledger** — Order splitting engine, Razorpay checkout, webhook signature verification, partial refunds, and double-entry seller ledger.
-- [ ] **Phase 6: Customer Mobile App (Expo)** — Screens for Home, Explore, Product Details, Cart, Checkout, and Order Tracking with Kivora theme.
-- [ ] **Phase 7: Seller Web Dashboard (Next.js)** — Catalog management, variant builder, sub-order fulfillment, and payout tracking.
-- [ ] **Phase 8: Admin Web Dashboard (Next.js)** — KYC verification, seller governance, marketplace metrics, and ledger settlement.
-- [ ] **Phase 9: Real-Time Synchronization & Notifications** — Socket.IO rooms, live order status tracking, and Expo push alerts.
-- [ ] **Phase 10: Production Hardening, Testing & Deployment** — Vitest integration suites, concurrency stress tests, Playwright & Maestro E2E tests, and CI/CD pipelines.
-
----
-
-## 11. Documentation Links
-
-- **Architecture Specification:** [`docs/architecture/PROJECT_ARCHITECTURE.md`](docs/architecture/PROJECT_ARCHITECTURE.md)
+- [KIVORA_FINAL_MVP_COMPLETION_REPORT.md](./KIVORA_FINAL_MVP_COMPLETION_REPORT.md)
+- [KIVORA_MASTER_1_BACKEND_COMPLETION.md](./KIVORA_MASTER_1_BACKEND_COMPLETION.md)
+- [KIVORA_MASTER_2_PAYMENTS_COMPLETION.md](./KIVORA_MASTER_2_PAYMENTS_COMPLETION.md)
+- [KIVORA_MASTER_3_FRONTEND_COMPLETION.md](./KIVORA_MASTER_3_FRONTEND_COMPLETION.md)
+- [FRONTEND_API_CONTRACT.md](./docs/api/FRONTEND_API_CONTRACT.md)

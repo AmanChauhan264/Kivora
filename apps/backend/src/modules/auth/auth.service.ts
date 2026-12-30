@@ -24,9 +24,9 @@ export interface LogoutAccessTokenContext {
 }
 
 export class AuthService {
-  // Pre-hashed dummy string for timing-attack mitigation when an email does not exist
+  // Valid pre-computed Argon2id hash (m=65536,t=3,p=4) for constant-time timing-attack mitigation
   private static readonly DUMMY_HASH =
-    '$argon2id$v=19$m=65536,t=3,p=4$dummySaltForTimingMitigation$dummyHashForKivoraTimingMitigation1234567890';
+    '$argon2id$v=19$m=65536,t=3,p=4$IUnB/RnQwWTJhW8mjoIvjg$2kXo5TkqdZlwQwzdolMEvI351zDnkS4mU1LZMU7lS80';
 
   /**
    * Registers a customer account with CustomerProfile and SessionFamily transactionally
@@ -136,14 +136,6 @@ export class AuthService {
       };
     });
 
-    await TokenService.cacheActiveSessionState({
-      userId: result.data.user.id,
-      tokenVersion: result.tokenVersion,
-      isActive: true,
-      familyId,
-      ttlSeconds: result.expiresInSeconds,
-    });
-
     logger.info('Customer registered successfully', { userId: result.data.user.id });
     return result.data;
   }
@@ -223,6 +215,12 @@ export class AuthService {
           role: 'SELLER',
           isActive: true,
           tokenVersion: 1,
+          customerProfile: {
+            create: {
+              firstName: input.firstName.trim(),
+              lastName: input.lastName.trim(),
+            },
+          },
           sellerProfile: {
             create: {
               panNumber,
@@ -293,14 +291,6 @@ export class AuthService {
       };
     });
 
-    await TokenService.cacheActiveSessionState({
-      userId: result.data.user.id,
-      tokenVersion: result.tokenVersion,
-      isActive: true,
-      familyId,
-      ttlSeconds: result.expiresInSeconds,
-    });
-
     logger.info('Seller registered successfully (KYC PENDING)', {
       userId: result.data.user.id,
       storeId: result.data.user.sellerProfile?.store?.id,
@@ -346,23 +336,36 @@ export class AuthService {
       );
     }
 
-    // 5. Generate token family and tokens using current durable tokenVersion
+    // 5. Generate token family and tokens using durable tokenVersion read under FOR SHARE lock
+    //    inside the transaction so concurrent logoutAll serializes cleanly against login.
     const familyId = crypto.randomUUID();
     const storeId = user.sellerProfile?.store?.id;
-
-    const { token: accessToken, expiresInSeconds } = TokenService.generateAccessToken({
-      sub: user.id,
-      email: user.email,
-      role: user.role,
-      storeId,
-      familyId,
-      tokenVersion: user.tokenVersion,
-    });
-
     const { token: refreshToken, expiresAt } = TokenService.generateRefreshToken();
 
-    // 6. Transactionally create SessionFamily and RefreshToken
-    await prisma.$transaction(async (tx) => {
+    const loginTokens = await prisma.$transaction(async (tx) => {
+      const lockedUsers = await tx.$queryRaw<Array<{ isActive: boolean; tokenVersion: number }>>`
+        SELECT "isActive", "tokenVersion"
+        FROM "User"
+        WHERE "id" = ${user.id}
+        FOR SHARE
+      `;
+      const lockedUser = lockedUsers[0];
+      if (!lockedUser || !lockedUser.isActive) {
+        throw new ForbiddenError(
+          'Your account has been deactivated. Please contact support.',
+          ErrorCode.FORBIDDEN_ACCESS
+        );
+      }
+
+      const { token: accessToken, expiresInSeconds } = TokenService.generateAccessToken({
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        storeId,
+        familyId,
+        tokenVersion: lockedUser.tokenVersion,
+      });
+
       await tx.sessionFamily.create({
         data: {
           id: familyId,
@@ -382,14 +385,8 @@ export class AuthService {
           ipAddress: meta?.ipAddress || null,
         },
       });
-    });
 
-    await TokenService.cacheActiveSessionState({
-      userId: user.id,
-      tokenVersion: user.tokenVersion,
-      isActive: user.isActive,
-      familyId,
-      ttlSeconds: expiresInSeconds,
+      return { accessToken, expiresInSeconds };
     });
 
     logger.info('User logged in successfully', { userId: user.id, role: user.role });
@@ -397,9 +394,9 @@ export class AuthService {
     return {
       user: this.sanitizeUser(user),
       tokens: {
-        accessToken,
+        accessToken: loginTokens.accessToken,
         refreshToken,
-        expiresIn: expiresInSeconds,
+        expiresIn: loginTokens.expiresInSeconds,
         tokenType: 'Bearer',
       },
     };
@@ -433,8 +430,8 @@ export class AuthService {
     const txOutcome = await prisma.$transaction(async (tx) => {
       // Lock the SessionFamily row first so concurrent refresh requests serialize strictly
       const families = await tx.$queryRaw<
-        Array<{ id: string; isRevoked: boolean; expiresAt: Date }>
-      >`SELECT "id", "isRevoked", "expiresAt" FROM "SessionFamily" WHERE "id" = ${existingToken.familyId} FOR UPDATE`;
+        Array<{ id: string; userId: string; isRevoked: boolean; expiresAt: Date }>
+      >`SELECT "id", "userId", "isRevoked", "expiresAt" FROM "SessionFamily" WHERE "id" = ${existingToken.familyId} FOR UPDATE`;
       const family = families[0];
 
       // Re-read the target RefreshToken inside the lock
@@ -444,8 +441,15 @@ export class AuthService {
 
       const now = new Date();
 
-      // Reuse detected if family or token is already revoked
-      if (!family || family.isRevoked || !tokenRecord || tokenRecord.isRevoked) {
+      // Reject or revoke on missing family, ownership mismatch, revoked family, or reused token
+      if (
+        !family ||
+        family.userId !== existingToken.userId ||
+        family.isRevoked ||
+        !tokenRecord ||
+        tokenRecord.userId !== family.userId ||
+        tokenRecord.isRevoked
+      ) {
         if (family && !family.isRevoked) {
           await tx.sessionFamily.update({
             where: { id: family.id },
@@ -474,8 +478,8 @@ export class AuthService {
         };
       }
 
-      // Check token expiration
-      if (tokenRecord.expiresAt < now) {
+      // Check token and session family expiration
+      if (tokenRecord.expiresAt < now || family.expiresAt <= now) {
         return { outcome: 'EXPIRED' as const };
       }
 
@@ -596,14 +600,6 @@ export class AuthService {
       );
     }
 
-    await TokenService.cacheActiveSessionState({
-      userId: txOutcome.data.user.id,
-      tokenVersion: txOutcome.tokenVersion,
-      isActive: true,
-      familyId: existingToken.familyId,
-      ttlSeconds: txOutcome.expiresInSeconds,
-    });
-
     logger.info('Refresh token rotated successfully', { userId: txOutcome.data.user.id });
     return txOutcome.data;
   }
@@ -630,6 +626,12 @@ export class AuthService {
         const tokenHash = TokenService.hashToken(refreshTokenStr.trim());
         const tokenRecord = await tx.refreshToken.findUnique({ where: { tokenHash } });
         if (tokenRecord) {
+          if (accessToken?.userId && tokenRecord.userId !== accessToken.userId) {
+            throw new ForbiddenError(
+              'Provided refresh token does not belong to the authenticated user',
+              ErrorCode.FORBIDDEN_ACCESS
+            );
+          }
           familyIdsToRevoke.add(tokenRecord.familyId);
           resolvedUserId = resolvedUserId || tokenRecord.userId;
         }

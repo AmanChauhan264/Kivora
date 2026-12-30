@@ -70,6 +70,8 @@ export interface SellerPayout {
   bankAccountNumber: string;
   bankIfscCode: string;
   bankReferenceNumber?: string | null; // UTR Number
+  idempotencyKey?: string | null;
+  isSimulated?: boolean;
   processedAt?: Date | string | null;
   failureReason?: string | null;
   createdAt: Date | string;

@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --kivora-brown: #3b2418;
+  --kivora-cream: #f2e8da;
+  --kivora-cream-light: #faf5ed;
+  --kivora-blue: #8ec5ff;
+  --kivora-sand: #decabe;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--kivora-cream);
+    color: var(--kivora-brown);
+    font-feature-settings: 'kern' 1;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--kivora-blue);
+    outline-offset: 2px;
+  }
+}
+
+.kivora-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.kivora-scrollbar::-webkit-scrollbar-thumb {
+  background: #cbb296;
+  border-radius: 9999px;
+}

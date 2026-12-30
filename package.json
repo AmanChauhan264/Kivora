@@ -7,7 +7,7 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
-    "lint": "eslint .",
+    "lint": "node -e \"const { spawnSync } = require('node:child_process'); const path = require('node:path'); const eslintBin = path.join(path.dirname(require.resolve('eslint/package.json')), 'bin', 'eslint.js'); const r = spawnSync(process.execPath, [eslintBin, '.'], { stdio: 'inherit', env: { ...process.env, ESLINT_USE_FLAT_CONFIG: 'true' } }); process.exit(r.status ?? 1);\"",
     "type-check": "turbo run type-check",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md}\"",

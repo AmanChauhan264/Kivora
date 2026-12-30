@@ -3,15 +3,17 @@ import { env } from '../config/env';
 import { ForbiddenError } from '../utils/errors';
 import { ErrorCode } from '../constants/error-codes';
 
-const allowedOrigins = env.CORS_ORIGIN.split(',')
-  .map((origin) => origin.trim())
-  .filter((origin) => origin.length > 0 && origin !== '*');
+function getAllowedOrigins(): string[] {
+  return env.CORS_ORIGIN.split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0 && origin !== '*');
+}
 
 /**
  * Validates Origin/Referer and custom anti-CSRF header when authenticating via ambient cookies
  */
 export function validateCsrfForCookieAuth(req: Request): void {
-  // 1. Origin / Referer validation
+  const allowedOrigins = getAllowedOrigins();
   const origin = req.headers.origin;
   const referer = req.headers.referer;
   let requestOrigin: string | undefined;
@@ -34,7 +36,6 @@ export function validateCsrfForCookieAuth(req: Request): void {
     );
   }
 
-  // 2. Custom header validation (e.g. X-Requested-With or X-CSRF-Token)
   const customHeader = req.headers['x-requested-with'] || req.headers['x-csrf-token'];
   if (!customHeader) {
     throw new ForbiddenError(
@@ -46,16 +47,22 @@ export function validateCsrfForCookieAuth(req: Request): void {
 
 /**
  * Route middleware for state-changing endpoints that may accept cookies (e.g. /refresh, /logout).
- * If the request uses explicit credentials (Bearer token or explicit body.refreshToken), CSRF is not required.
- * If the request relies on ambient cookies, CSRF defense is strictly enforced.
+ * Explicit non-empty Bearer or body.refreshToken credentials bypass ambient-cookie CSRF checks;
+ * if ambient cookies are used without explicit credentials, CSRF validation is strictly enforced.
  */
 export function csrfProtection(req: Request, _res: Response, next: NextFunction): void {
-  const hasBearer = req.headers.authorization?.startsWith('Bearer ');
+  const authHeader = req.headers.authorization;
+  const hasBearer = Boolean(
+    authHeader && authHeader.startsWith('Bearer ') && authHeader.substring(7).trim().length > 0
+  );
   const hasBodyToken = Boolean(
-    req.body && typeof req.body === 'object' && 'refreshToken' in req.body && req.body.refreshToken
+    req.body &&
+    typeof req.body === 'object' &&
+    'refreshToken' in req.body &&
+    typeof req.body.refreshToken === 'string' &&
+    req.body.refreshToken.trim().length > 0
   );
 
-  // If credentials are explicitly passed in body or Authorization header, ambient CSRF is not possible
   if (hasBearer || hasBodyToken) {
     return next();
   }
@@ -64,7 +71,6 @@ export function csrfProtection(req: Request, _res: Response, next: NextFunction)
     req.cookies && (req.cookies.kivora_refresh_token || req.cookies.kivora_access_token)
   );
 
-  // If request relies on cookies, enforce CSRF validation
   if (hasCookie) {
     validateCsrfForCookieAuth(req);
   }

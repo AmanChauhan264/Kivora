@@ -24,8 +24,11 @@ export interface Payment {
   razorpaySignature?: string | null;
   amount: number; // Total paid in INR (rupees)
   currency: string; // "INR"
+  provider: string; // "razorpay" | "mock"
   status: PaymentStatus;
   errorMessage?: string | null;
+  reconciliationRequired?: boolean;
+  reconciliationNotes?: string | null;
   capturedAt?: Date | string | null;
   attempts?: PaymentAttempt[];
   refunds: PaymentRefund[];
@@ -38,9 +41,12 @@ export interface PaymentRefund {
   paymentId: string;
   sellerOrderId?: string | null;
   razorpayRefundId: string;
+  idempotencyKey?: string | null;
   amount: number;
   reason: string;
   status: RefundStatus;
+  failureReason?: string | null;
+  processedAt?: Date | string | null;
   createdAt: Date | string;
 }
 

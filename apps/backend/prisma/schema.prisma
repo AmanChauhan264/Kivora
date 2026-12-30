@@ -200,6 +200,8 @@ model Store {
   financialAccounts FinancialAccount[]
   payouts           SellerPayout[]
 
+  coupons           Coupon[]
+
   @@index([status])
 }
 
@@ -290,6 +292,7 @@ model ProductVariant {
 
   @@index([productId])
   @@index([isAvailable])
+  @@index([price])
 }
 
 model InventoryItem {
@@ -376,8 +379,10 @@ model Coupon {
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
-  @@index([code])
+  store Store? @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
   @@index([isActive])
+  @@index([storeId])
 }
 
 // ==============================================================================
@@ -410,6 +415,8 @@ model Order {
   id                      String      @id @default(uuid())
   orderNumber             String      @unique
   userId                  String
+  idempotencyKey          String?
+  couponCode              String?
   shippingAddressId       String
   shippingAddressSnapshot Json        // Purchase-time immutable delivery address snapshot
   status                  OrderStatus @default(PENDING_PAYMENT)
@@ -427,6 +434,7 @@ model Order {
   sellerOrders    SellerOrder[]
   payment         Payment?
 
+  @@unique([userId, idempotencyKey])
   @@index([userId])
   @@index([status])
   @@index([createdAt])
@@ -461,6 +469,7 @@ model SellerOrder {
 
   @@index([orderId])
   @@index([storeId])
+
   @@index([status])
 }
 
@@ -509,17 +518,21 @@ model Payment {
   razorpayOrderId   String           @unique
   razorpayPaymentId String?          @unique
   razorpaySignature String?
-  amount            Decimal          @db.Decimal(12, 2)
-  currency          String           @default("INR")
-  status            PaymentStatus    @default(CREATED)
-  errorMessage      String?
-  capturedAt        DateTime?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  amount                 Decimal       @db.Decimal(12, 2)
+  currency               String        @default("INR")
+  provider               String        @default("razorpay") // "razorpay" | "mock"
+  status                 PaymentStatus @default(CREATED)
+  errorMessage           String?
+  reconciliationRequired Boolean       @default(false)
+  reconciliationNotes    String?       @db.Text
+  capturedAt             DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
 
   order    Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
   attempts PaymentAttempt[]
   refunds  PaymentRefund[]
+
 
   @@index([status])
 }
@@ -539,6 +552,7 @@ model PaymentAttempt {
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
 
   @@index([paymentId])
+
   @@index([status])
 }
 
@@ -553,16 +567,21 @@ model PaymentRefund {
   paymentId        String
   sellerOrderId    String?
   razorpayRefundId String       @unique
+  idempotencyKey   String?
   amount           Decimal      @db.Decimal(12, 2)
   reason           String
-  status           RefundStatus @default(PROCESSED)
+  status           RefundStatus @default(PENDING)
+  failureReason    String?
+  processedAt      DateTime?
   createdAt        DateTime     @default(now())
 
   payment     Payment      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
   sellerOrder SellerOrder? @relation(fields: [sellerOrderId], references: [id], onDelete: SetNull)
 
+  @@unique([paymentId, idempotencyKey])
   @@index([paymentId])
   @@index([sellerOrderId])
+  @@index([status])
 }
 
 enum WebhookStatus {
@@ -581,6 +600,7 @@ model ProcessedWebhook {
   errorLog  String?       @db.Text
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
+
 
   @@index([status])
 }
@@ -722,6 +742,8 @@ model SellerPayout {
   bankAccountNumber   String
   bankIfscCode        String
   bankReferenceNumber String?      @unique // Bank UTR reference
+  idempotencyKey      String?
+  isSimulated         Boolean      @default(false)
   failureReason       String?
   processedAt         DateTime?
   createdAt           DateTime     @default(now())
@@ -730,6 +752,7 @@ model SellerPayout {
   store         Store               @relation(fields: [storeId], references: [id], onDelete: Restrict)
   ledgerEntries SellerLedgerEntry[]
 
+  @@unique([storeId, idempotencyKey])
   @@index([storeId])
   @@index([status])
 }

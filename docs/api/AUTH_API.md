@@ -6,12 +6,14 @@ Comprehensive documentation for the Kivora Authentication & Security Engine (`/a
 
 ## Overview
 
-Kivora uses a hardened dual-token authentication engine with strict security controls:
+> **Status:** Implementation in progress — **Phase 3.4B remains pending.** Authentication security has not yet received final production approval.
 
-1. **Access Token (JWT):** Short-lived (15 minutes), signed with `JWT_ACCESS_SECRET`. Contains explicit `token_type: 'access'`, unique `jti`, and `familyId`. Transmitted via `Authorization: Bearer <token>` or `kivora_access_token` cookie. Revocation is immediately tracked via Redis blacklist (`revoked:jti` and `revoked:user`).
-2. **Refresh Token (Opaque):** Long-lived (7 days), generated as a cryptographically random 256-bit hex string (`crypto.randomBytes(32).toString('hex')`). Stored exclusively as a SHA-256 hash in PostgreSQL with atomic token-family rotation. Transmitted via request body or `kivora_refresh_token` HttpOnly cookie.
-3. **CSRF Defense:** Cookie-authenticated state-changing requests enforce strict Origin matching against `CORS_ORIGIN` and require custom anti-CSRF headers (`X-Requested-With` or `X-CSRF-Token`). Mobile and API clients using `Authorization: Bearer` or explicit JSON body tokens are exempt from ambient cookie CSRF restrictions.
-4. **Trusted Proxy & Rate Limiting:** Configured with Express `trust proxy 1`. Rate limiters evaluate client `req.ip` without blindly trusting spoofable client headers.
+Kivora uses a dual-token authentication engine backed by PostgreSQL as the durable authority and Redis as a fast-path cache:
+
+1. **Access Token (JWT):** Short-lived (default 15 minutes), signed with `JWT_ACCESS_SECRET`. Contains explicit `token_type: 'access'`, unique `jti`, `familyId`, and `tokenVersion`. Transmitted via `Authorization: Bearer <token>` or `kivora_access_token` cookie. Revocation is authoritatively persisted in PostgreSQL (`RevokedAccessToken`, `SessionFamily.isRevoked`, `User.tokenVersion`) with transactional `AuthOutboxEvent` syncing to Redis (`revoked:jti:<jti>`, `auth:user_state:<userId>`, `auth:family_state:<familyId>`). Incomplete/invalid or unavailable Redis responses fall back to PostgreSQL; PostgreSQL failure fails closed with HTTP `503`.
+2. **Refresh Token (Opaque):** Long-lived (default 7 days), generated as a cryptographically random 256-bit hex string (`crypto.randomBytes(32).toString('hex')`, 64 hex chars — **not a JWT**). Stored exclusively as a SHA-256 hash in PostgreSQL referencing `SessionFamily`, rotated atomically under a `SELECT ... FOR UPDATE` row lock. Transmitted via request body or `kivora_refresh_token` HttpOnly cookie.
+3. **CSRF Defense:** Cookie-authenticated state-changing requests enforce strict `Origin`/`Referer` matching against `CORS_ORIGIN` and require custom anti-CSRF headers (`X-Requested-With` or `X-CSRF-Token`). Mobile and API clients using `Authorization: Bearer` or explicit JSON body tokens are exempt from ambient cookie CSRF restrictions.
+4. **Trusted Proxy & Rate Limiting:** Controlled via the `TRUST_PROXY` environment variable (defaults to `'false'` in development/test; required explicitly in production; rejects `'true'`, `'*'`, `'0.0.0.0/0'`, and `'::/0'`). Rate limiters evaluate Express `req.ip`.
 
 ---
 
@@ -61,7 +63,7 @@ Registers a new customer and transactionally creates `User` and `CustomerProfile
     },
     "tokens": {
       "accessToken": "eyJhbGciOi...",
-      "refreshToken": "eyJhbGciOi...",
+      "refreshToken": "8f3b2a9e...64_hex_chars...",
       "expiresIn": 900,
       "tokenType": "Bearer"
     }
@@ -119,7 +121,7 @@ Registers a seller, creating `User`, `SellerProfile` (with `kycVerified: false`)
     },
     "tokens": {
       "accessToken": "eyJhbGciOi...",
-      "refreshToken": "eyJhbGciOi...",
+      "refreshToken": "8f3b2a9e...64_hex_chars...",
       "expiresIn": 900,
       "tokenType": "Bearer"
     }
@@ -155,7 +157,7 @@ Authenticates credentials using constant-time Argon2id verification.
     "user": { ... },
     "tokens": {
       "accessToken": "eyJhbGciOi...",
-      "refreshToken": "eyJhbGciOi...",
+      "refreshToken": "8f3b2a9e...64_hex_chars...",
       "expiresIn": 900,
       "tokenType": "Bearer"
     }
@@ -211,7 +213,7 @@ Rotates the refresh token atomically and issues a new access token. If an alread
 
 `POST /api/v1/auth/logout`
 
-Revokes the active refresh token and blacklists the current access token (`revoked:jti`) and session family (`revoked:family`) in Redis with TTL matching token expiry. Clears the HttpOnly cookie.
+Durably revokes the `SessionFamily`, associated `RefreshToken` rows, and current access-token `jti` (`RevokedAccessToken`) inside a PostgreSQL transaction, enqueues `AuthOutboxEvent` records (`REDIS_REVOKE_FAMILY`, `REDIS_REVOKE_JTI`) for Redis synchronization, and clears auth cookies **only after the durable commit succeeds**.
 
 **Security Requirements:**
 
@@ -248,7 +250,7 @@ Revokes the active refresh token and blacklists the current access token (`revok
 **Headers:**
 `Authorization: Bearer <accessToken>`
 
-Revokes all active refresh tokens for the user in PostgreSQL and blacklists all active access tokens in Redis (`revoked:user:<userId>`). Any existing access tokens issued prior to logout-all are rejected immediately.
+Atomically increments `User.tokenVersion`, updates `sessionsInvalidatedAt`, revokes all active `SessionFamily` and `RefreshToken` rows in PostgreSQL, and enqueues a `REDIS_UPDATE_USER_VERSION` outbox event. Access tokens carrying an older `tokenVersion` are rejected against PostgreSQL (and Redis once synchronized).
 
 **Success Response (200 OK):**
 
@@ -310,16 +312,17 @@ All error responses use a standard error envelope:
 
 ### Standard Error Codes
 
-| Code                        | HTTP Status | Description                                    |
-| :-------------------------- | :---------- | :--------------------------------------------- |
-| `VALIDATION_ERROR`          | 400         | Payload failed Zod schema checks.              |
-| `AUTHENTICATION_REQUIRED`   | 401         | Missing or invalid Bearer token.               |
-| `INVALID_CREDENTIALS`       | 401         | Incorrect email or password.                   |
-| `TOKEN_EXPIRED`             | 401         | Access token or refresh token has expired.     |
-| `TOKEN_INVALID`             | 401         | Cryptographic signature mismatch.              |
-| `TOKEN_REUSE_DETECTED`      | 401         | Rotated token was reused. Family revoked.      |
-| `FORBIDDEN_ACCESS`          | 403         | User does not have the required role.          |
-| `SELLER_NOT_APPROVED`       | 403         | Seller KYC is pending or store is inactive.    |
-| `UNAUTHORIZED_STORE_ACCESS` | 403         | Seller does not own the requested store.       |
-| `CONFLICT_ERROR`            | 409         | Duplicate email, phone, or PAN.                |
-| `RATE_LIMIT_EXCEEDED`       | 429         | Rate limit hit (`Retry-After` header present). |
+| Code                        | HTTP Status | Description                                                                    |
+| :-------------------------- | :---------- | :----------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`          | 400         | Payload failed Zod schema checks.                                              |
+| `AUTHENTICATION_REQUIRED`   | 401         | Missing or invalid Bearer token.                                               |
+| `INVALID_CREDENTIALS`       | 401         | Incorrect email or password.                                                   |
+| `TOKEN_EXPIRED`             | 401         | Access token or refresh token has expired.                                     |
+| `TOKEN_INVALID`             | 401         | Cryptographic signature mismatch.                                              |
+| `TOKEN_REUSE_DETECTED`      | 401         | Rotated token was reused. Family revoked.                                      |
+| `FORBIDDEN_ACCESS`          | 403         | User does not have the required role.                                          |
+| `SELLER_NOT_APPROVED`       | 403         | Seller KYC is pending or store is inactive.                                    |
+| `UNAUTHORIZED_STORE_ACCESS` | 403         | Seller does not own the requested store.                                       |
+| `CONFLICT_ERROR`            | 409         | Duplicate email, phone, or PAN.                                                |
+| `RATE_LIMIT_EXCEEDED`       | 429         | Rate limit hit (`Retry-After` header present).                                 |
+| `SERVICE_UNAVAILABLE`       | 503         | Fail-closed when both Redis and PostgreSQL are unavailable during auth checks. |

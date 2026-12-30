@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Kivora",
+    "slug": "kivora-marketplace",
+    "version": "1.0.0",
+    "scheme": "kivora",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "backgroundColor": "#F2E8DA",
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": ["expo-router", "expo-secure-store", "expo-font"],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

@@ -27,6 +27,7 @@ export interface InventoryItem {
   variantId: string;
   quantity: number; // Physical on-hand stock
   reservedQuantity: number; // Locked during checkout intent (15m TTL)
+  availableQuantity?: number; // Derived: quantity - reservedQuantity
   lowStockThreshold: number;
 }
 
@@ -60,7 +61,6 @@ export interface Product {
   status: ProductStatus;
   images: ProductImage[];
   variants: ProductVariant[];
-  attributes: ProductAttribute[];
   createdAt: Date | string;
   updatedAt: Date | string;
 }

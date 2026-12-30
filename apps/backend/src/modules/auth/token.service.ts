@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import { Prisma } from '@prisma/client';
 import { env } from '../../config/env';
 import { prisma } from '../../config/database';
-import { RedisService } from '../../config/redis';
 import { logger } from '../../utils/logger';
 import { ServiceUnavailableError, UnauthorizedError } from '../../utils/errors';
 import { ErrorCode } from '../../constants/error-codes';
@@ -11,7 +11,6 @@ import type { JwtAccessPayload } from './auth.types';
 export class TokenService {
   private static readonly ISSUER = 'kivora-backend';
   private static readonly AUDIENCE = 'kivora-app';
-  private static readonly POSITIVE_CACHE_MAX_TTL_SECONDS = 30;
 
   /**
    * Generates a short-lived access JWT (default: 15 minutes) with explicit token_type, jti, and tokenVersion
@@ -73,11 +72,18 @@ export class TokenService {
   public static verifyAccessToken(token: string): JwtAccessPayload {
     try {
       const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET, {
+        algorithms: ['HS256'],
         issuer: this.ISSUER,
         audience: this.AUDIENCE,
       }) as JwtAccessPayload;
 
-      if (decoded.token_type !== 'access') {
+      if (
+        decoded.token_type !== 'access' ||
+        typeof decoded.sub !== 'string' ||
+        decoded.sub.trim().length === 0 ||
+        typeof decoded.jti !== 'string' ||
+        decoded.jti.trim().length === 0
+      ) {
         throw new UnauthorizedError(
           'Invalid token type: expected access token',
           ErrorCode.TOKEN_INVALID
@@ -117,155 +123,73 @@ export class TokenService {
   }
 
   /**
-   * Warms shared Redis cache for a newly created/verified active session.
-   * Non-fatal if Redis is unavailable (PostgreSQL remains authoritative).
-   */
-  public static async cacheActiveSessionState(params: {
-    userId: string;
-    tokenVersion: number;
-    isActive: boolean;
-    familyId?: string;
-    ttlSeconds?: number;
-  }): Promise<void> {
-    try {
-      const client = RedisService.getClient();
-      if (client.status !== 'ready') return;
-
-      const ttl = Math.max(
-        1,
-        Math.min(this.POSITIVE_CACHE_MAX_TTL_SECONDS, params.ttlSeconds ?? 30)
-      );
-
-      const pipeline = client.pipeline();
-      pipeline.setex(
-        `auth:user_state:${params.userId}`,
-        ttl,
-        JSON.stringify({ tokenVersion: params.tokenVersion, isActive: params.isActive })
-      );
-      if (params.familyId) {
-        pipeline.setex(`auth:family_state:${params.familyId}`, ttl, 'active');
-      }
-      await pipeline.exec();
-    } catch (err) {
-      logger.warn('Failed to warm Redis auth cache (continuing with PostgreSQL authority)', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  /**
-   * Authoritatively checks whether an access token is revoked.
+   * Authoritatively checks whether an access token is revoked against the primary PostgreSQL database.
    *
-   * Strategy:
-   * 1. Fast-path check in shared Redis cache (`revoked:jti`, `auth:user_state`, `auth:family_state`).
-   * 2. On ANY cache miss OR Redis outage/error, falls back directly to PostgreSQL
-   *    (`User.tokenVersion`, `SessionFamily.isRevoked`, `RevokedAccessToken`).
-   * 3. Never fails open: if PostgreSQL also fails during fallback, throws HTTP 503 ServiceUnavailableError.
+   * Security contract (SEC-B01 / SEC-B02):
+   * - Redis is NEVER used to authorize an access token (positive authorization caching removed).
+   * - Every protected request evaluates a coherent PostgreSQL RepeatableRead snapshot across
+   *   User (`isActive`, `tokenVersion`), SessionFamily (`userId` ownership, `isRevoked`, `expiresAt`),
+   *   and RevokedAccessToken (`jti`).
+   * - Authorization consistency boundary: any request whose PostgreSQL snapshot begins after a
+   *   revocation transaction commits is guaranteed to reject the revoked credentials.
+   * - Fails closed with HTTP 503 ServiceUnavailableError if PostgreSQL is unavailable.
+   * - Continues working normally when Redis is unavailable, malformed, or stale.
    */
   public static async isTokenRevoked(payload: JwtAccessPayload): Promise<boolean> {
-    const jtiKey = `revoked:jti:${payload.jti}`;
-    const userStateKey = `auth:user_state:${payload.sub}`;
-    const familyStateKey = payload.familyId ? `auth:family_state:${payload.familyId}` : null;
     const tokenVersion = payload.tokenVersion ?? 1;
-    const remainingTtl = this.computeRemainingTtlSeconds(payload.exp);
+    const now = new Date();
 
-    // 1. Attempt fast-path check in Redis
     try {
-      const client = RedisService.getClient();
-      if (client.status === 'ready') {
-        const keys = familyStateKey
-          ? [jtiKey, userStateKey, familyStateKey]
-          : [jtiKey, userStateKey];
-        const [revokedJti, userStateRaw, familyState] = await client.mget(keys);
+      const userQuery = prisma.user.findUnique({
+        where: { id: payload.sub },
+        select: { isActive: true, tokenVersion: true },
+      });
+      const jtiQuery = prisma.revokedAccessToken.findUnique({
+        where: { jti: payload.jti },
+        select: { jti: true },
+      });
 
-        if (revokedJti !== null) {
+      const [user, revokedJti, family] = payload.familyId
+        ? await prisma.$transaction(
+          [
+            userQuery,
+            jtiQuery,
+            prisma.sessionFamily.findUnique({
+              where: { id: payload.familyId },
+              select: { id: true, userId: true, isRevoked: true, expiresAt: true },
+            }),
+          ],
+          { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
+        )
+        : await prisma.$transaction([userQuery, jtiQuery], {
+          isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        });
+
+      // 1. Validate User existence, active status, and durable tokenVersion cutoff
+      if (!user || !user.isActive || tokenVersion < user.tokenVersion) {
+        return true;
+      }
+
+      // 2. Validate SessionFamily existence, ownership, revocation, and expiration
+      if (payload.familyId) {
+        if (
+          !family ||
+          family.userId !== payload.sub ||
+          family.isRevoked ||
+          family.expiresAt <= now
+        ) {
           return true;
         }
-
-        let userCacheHitValid = false;
-        if (userStateRaw !== null) {
-          const parsedUser = JSON.parse(userStateRaw) as {
-            tokenVersion: number;
-            isActive: boolean;
-          };
-          if (!parsedUser.isActive || tokenVersion < parsedUser.tokenVersion) {
-            return true;
-          }
-          userCacheHitValid = true;
-        }
-
-        if (familyStateKey) {
-          if (familyState === 'revoked') {
-            return true;
-          }
-          if (userCacheHitValid && familyState === 'active') {
-            return false;
-          }
-        } else if (userCacheHitValid) {
-          return false;
-        }
       }
-    } catch (err) {
-      logger.warn('Redis revocation check unavailable; falling back to authoritative PostgreSQL', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
 
-    // 2. Authoritative PostgreSQL check (fail closed if DB fails)
-    try {
-      const [user, family, revokedJti] = await Promise.all([
-        prisma.user.findUnique({
-          where: { id: payload.sub },
-          select: { isActive: true, tokenVersion: true },
-        }),
-        payload.familyId
-          ? prisma.sessionFamily.findUnique({
-              where: { id: payload.familyId },
-              select: { isRevoked: true },
-            })
-          : Promise.resolve(null),
-        prisma.revokedAccessToken.findUnique({
-          where: { jti: payload.jti },
-          select: { jti: true },
-        }),
-      ]);
-
-      // Check User existence, active status, and tokenVersion cutoff
-      if (!user || !user.isActive || tokenVersion < user.tokenVersion) {
-        if (user) {
-          await this.safeRedisSetex(
-            userStateKey,
-            remainingTtl,
-            JSON.stringify({ tokenVersion: user.tokenVersion, isActive: user.isActive })
-          );
-        }
+      // 3. Validate individual access-token JTI revocation
+      if (revokedJti !== null) {
         return true;
       }
-
-      // Check SessionFamily revocation
-      if (payload.familyId && (!family || family.isRevoked)) {
-        await this.safeRedisSetex(familyStateKey!, remainingTtl, 'revoked');
-        return true;
-      }
-
-      // Check individual JTI revocation
-      if (revokedJti) {
-        await this.safeRedisSetex(jtiKey, remainingTtl, '1');
-        return true;
-      }
-
-      // Token is authoritatively valid in PostgreSQL; warm Redis positive cache briefly
-      await this.cacheActiveSessionState({
-        userId: payload.sub,
-        tokenVersion: user.tokenVersion,
-        isActive: user.isActive,
-        familyId: payload.familyId,
-        ttlSeconds: remainingTtl,
-      });
 
       return false;
     } catch (dbErr) {
-      logger.error('CRITICAL: Both Redis and PostgreSQL unavailable for token revocation check', {
+      logger.error('CRITICAL: PostgreSQL unavailable for authoritative token revocation check', {
         userId: payload.sub,
         error: dbErr instanceof Error ? dbErr.message : String(dbErr),
       });
@@ -273,21 +197,6 @@ export class TokenService {
         'Authentication verification temporarily unavailable. Please try again shortly.',
         ErrorCode.SERVICE_UNAVAILABLE
       );
-    }
-  }
-
-  private static async safeRedisSetex(
-    key: string,
-    ttlSeconds: number,
-    value: string
-  ): Promise<void> {
-    try {
-      const client = RedisService.getClient();
-      if (client.status === 'ready') {
-        await client.setex(key, Math.max(1, ttlSeconds), value);
-      }
-    } catch {
-      // Non-fatal cache write failure
     }
   }
 

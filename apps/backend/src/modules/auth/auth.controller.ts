@@ -11,6 +11,10 @@ export class AuthController {
   private static readonly REFRESH_COOKIE_NAME = 'kivora_refresh_token';
   private static readonly ACCESS_COOKIE_NAME = 'kivora_access_token';
 
+  private static getRefreshCookieMaxAgeMs(): number {
+    return TokenService.parseExpiresInToSeconds(env.JWT_REFRESH_EXPIRES_IN, 7 * 24 * 3600) * 1000;
+  }
+
   /**
    * Helper to set secure HttpOnly refresh token cookie
    */
@@ -19,7 +23,7 @@ export class AuthController {
       httpOnly: true,
       secure: env.NODE_ENV === 'production',
       sameSite: env.NODE_ENV === 'production' ? 'strict' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      maxAge: this.getRefreshCookieMaxAgeMs(),
       path: '/api/v1/auth',
     });
   }

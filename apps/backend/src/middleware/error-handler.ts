@@ -70,6 +70,33 @@ export function errorHandlerMiddleware(
       );
       return;
     }
+    // Foreign key constraint violation
+    if (err.code === 'P2003') {
+      logger.warn('Database foreign key violation', { requestId, code: err.code });
+      ApiResponseBuilder.error(
+        res,
+        HttpStatus.CONFLICT,
+        'Operation cannot be completed because a referenced record does not exist or is in use.',
+        ErrorCode.CONFLICT_ERROR
+      );
+      return;
+    }
+  }
+
+  // Malformed JSON request body
+  if (
+    err instanceof SyntaxError &&
+    'status' in err &&
+    (err as { status?: number }).status === 400
+  ) {
+    logger.warn('Malformed JSON body received', { requestId });
+    ApiResponseBuilder.error(
+      res,
+      HttpStatus.BAD_REQUEST,
+      'Malformed JSON request body',
+      ErrorCode.BAD_REQUEST
+    );
+    return;
   }
 
   // 3. Fallback: Unhandled Internal Server Errors

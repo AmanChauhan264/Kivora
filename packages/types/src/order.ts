@@ -21,7 +21,7 @@ export interface OrderItem {
   variantId?: string | null;
   productName: string;
   variantSku: string;
-  attributes: Record<string, string>;
+  variantAttributes: Array<{ attributeName: string; value: string }> | Record<string, string>;
   quantity: number;
   unitPrice: number;
   discount: number;
@@ -35,6 +35,7 @@ export interface OrderItem {
 
 export interface SellerOrder {
   id: string;
+  subOrderNumber: string;
   orderId: string;
   storeId: string;
   status: SellerOrderStatus;
@@ -59,6 +60,8 @@ export interface Order {
   id: string;
   orderNumber: string;
   userId: string;
+  idempotencyKey?: string | null;
+  couponCode?: string | null;
   status: OrderStatus;
   subtotal: number;
   shippingFee: number;
