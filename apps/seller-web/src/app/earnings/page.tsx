@@ -14,6 +14,7 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { LedgerEntryRecord } from '@/lib/types';
 
@@ -31,15 +32,18 @@ interface FinancialSummary {
 }
 
 export default function SellerEarningsPage() {
+  const { isApprovedSeller } = useAuth();
   const [page, setPage] = useState(1);
 
   const summary = useQuery({
     queryKey: ['seller-financial-summary'],
+    enabled: isApprovedSeller,
     queryFn: () => sellerApi.get<FinancialSummary>('/accounting/seller/summary'),
   });
 
   const ledger = useQuery({
     queryKey: ['seller-ledger', page],
+    enabled: isApprovedSeller,
     queryFn: () =>
       sellerApi.requestEnvelope<LedgerEntryRecord[]>(
         `/accounting/seller/ledger?page=${page}&limit=15`

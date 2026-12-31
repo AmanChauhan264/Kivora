@@ -20,7 +20,7 @@ import { useAuth } from '@/components/auth-context';
 import type { AuthUser } from '@/lib/types';
 
 export default function AdminUsersPage() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -28,6 +28,7 @@ export default function AdminUsersPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-users', page, search, role],
+    enabled: isAdmin,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '20' });
       if (search.trim()) qs.set('q', search.trim());

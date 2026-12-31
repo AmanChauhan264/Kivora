@@ -59,33 +59,33 @@ export default function CartScreen() {
 
         {cartQuery.isLoading ? (
           <ActivityIndicator color={theme.colors.brown} style={{ marginTop: 24 }} />
-        ) : !cart || cart.items.length === 0 ? (
+        ) : !cart || (cart.vendorGroups ?? []).length === 0 || cart.itemsCount === 0 ? (
           <KEmptyState
             title="Your cart is empty"
             message="Explore handcrafted goods from Kivora stores and add favorites."
             actionTitle="Start Shopping"
-            onAction={() => router.push('/(tabs)/index')}
+            onAction={() => router.push('/(tabs)')}
           />
         ) : (
           <>
-            {cart.sellerGroups.map((group) => (
+            {(cart.vendorGroups ?? []).map((group) => (
               <View key={group.storeId} style={styles.group}>
                 <Text style={styles.storeLabel}>{group.storeName}</Text>
-                {group.items.map((item) => (
+                {(group.items ?? []).map((item) => (
                   <View key={item.id} style={styles.row}>
                     <KProductImage
-                      uri={item.variant.product.images?.[0]?.url}
+                      uri={item.imageUrl}
                       style={{ width: 68, height: 68, borderRadius: 12 }}
                     />
                     <View style={{ flex: 1, gap: 3 }}>
                       <Text style={styles.itemName} numberOfLines={2}>
-                        {item.variant.product.name}
+                        {item.productName}
                       </Text>
-                      <Text style={styles.price}>{formatCurrency(item.currentPrice)}</Text>
-                      {!item.available ? (
-                        <Text style={styles.warnText}>Currently out of stock</Text>
-                      ) : item.priceChanged ? (
-                        <Text style={styles.warnText}>Price updated since added</Text>
+                      <Text style={styles.price}>
+                        {formatCurrency(item.unitPrice, cart.currency)}
+                      </Text>
+                      {!item.isAvailable && item.availabilityIssue ? (
+                        <Text style={styles.warnText}>{item.availabilityIssue}</Text>
                       ) : null}
                       <View style={styles.qtyRow}>
                         <Pressable
@@ -122,13 +122,21 @@ export default function CartScreen() {
 
             <View style={styles.summary}>
               <View style={styles.summaryLine}>
-                <Text style={styles.summaryLabel}>Estimated Subtotal ({cart.itemCount} items)</Text>
-                <Text style={styles.summaryVal}>{formatCurrency(cart.subtotal)}</Text>
+                <Text style={styles.summaryLabel}>
+                  Estimated Subtotal ({cart.summary.itemsCount} items)
+                </Text>
+                <Text style={styles.summaryVal}>
+                  {formatCurrency(cart.summary.subtotal, cart.currency)}
+                </Text>
               </View>
               <Text style={styles.summaryHint}>
                 Taxes, shipping, and coupon discounts are calculated authoritatively at checkout.
               </Text>
-              <KButton title="Proceed to Checkout" onPress={() => router.push('/checkout')} />
+              <KButton
+                title="Proceed to Checkout"
+                disabled={cart.hasUnavailableItems}
+                onPress={() => router.push('/checkout')}
+              />
             </View>
           </>
         )}

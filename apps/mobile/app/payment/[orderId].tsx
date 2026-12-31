@@ -28,6 +28,9 @@ export default function PaymentScreen() {
     queryKey: ['mobile-payment-init', orderId],
     queryFn: () => mobileApi.post<InitPaymentResponse>(`/payments/orders/${orderId}/initiate`, {}),
     enabled: Boolean(orderId),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
   });
 
   const simulate = useMutation({

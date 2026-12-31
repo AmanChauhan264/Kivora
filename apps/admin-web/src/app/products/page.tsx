@@ -16,10 +16,12 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { AdminProductRecord } from '@/lib/types';
 
 export default function AdminProductsPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
@@ -27,6 +29,7 @@ export default function AdminProductsPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-products', page, q, status],
+    enabled: isAdmin,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (q.trim()) qs.set('q', q.trim());

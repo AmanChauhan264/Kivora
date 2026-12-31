@@ -109,6 +109,37 @@ describe('Shared KivoraApiClient & Seller Web Core', () => {
     expect(capturedHeaders['Idempotency-Key']).toBe('payout-key-1');
   });
 
+  it('formats field-specific validation details instead of hiding behind generic message', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          statusCode: 400,
+          message: 'Input validation failed',
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Input validation failed',
+            details: [{ field: 'panNumber', message: 'Required' }],
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      );
+    });
+
+    const client = new KivoraApiClient({
+      baseUrl: 'http://localhost:5000/api/v1',
+      refreshMode: 'cookie',
+      getAccessToken: () => null,
+      setAccessToken: () => undefined,
+    });
+
+    await expect(client.post('/auth/register/seller', {})).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'PAN number: Required',
+    });
+  });
+
   it('formats INR amounts and enforces valid seller order transitions', () => {
     expect(formatCurrency('1999.5')).toContain('1,999.50');
     expect(ALLOWED_SELLER_ORDER_TRANSITIONS.PAID).toEqual(['PROCESSING', 'CANCELLED']);

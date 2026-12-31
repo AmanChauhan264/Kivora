@@ -13,13 +13,14 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: theme.colors.creamLight,
           borderTopColor: theme.colors.sandBorder,
-          height: 62,
-          paddingBottom: 6,
+          height: 70,
+          paddingBottom: 10,
           paddingTop: 6,
         },
         tabBarLabelStyle: {
           fontFamily: theme.fonts.semiBold,
           fontSize: 11,
+          lineHeight: 15,
         },
       }}
     >

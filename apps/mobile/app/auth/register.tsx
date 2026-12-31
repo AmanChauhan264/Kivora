@@ -5,6 +5,7 @@ import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useDispatch } from 'react-redux';
+import { KivoraApiError } from '@kivora/ui';
 import { mobileApi, setMobileAccessToken } from '../../src/api';
 import { saveRefreshToken } from '../../src/storage';
 import { setUser } from '../../src/store';
@@ -13,18 +14,26 @@ import { KButton, KErrorBox, KInput } from '../../src/components/ui';
 import { theme } from '../../src/theme';
 
 const schema = z.object({
-  firstName: z.string().trim().min(2, 'First name required'),
-  lastName: z.string().trim().min(1, 'Last name required'),
-  email: z.string().email('Enter a valid email'),
+  firstName: z.string().trim().min(2, 'First name must be at least 2 characters'),
+  lastName: z.string().trim().min(2, 'Last name must be at least 2 characters'),
+  email: z.string().trim().email('Enter a valid email address'),
   password: z
     .string()
-    .min(8, 'Min 8 characters')
-    .regex(/[A-Z]/, 'Need an uppercase letter')
-    .regex(/[a-z]/, 'Need a lowercase letter')
-    .regex(/[0-9]/, 'Need a number'),
+    .min(8, 'Password must be at least 8 characters')
+    .regex(/[A-Z]/, 'Include at least one uppercase letter')
+    .regex(/[a-z]/, 'Include at least one lowercase letter')
+    .regex(/[0-9]/, 'Include at least one number'),
 });
 
 type FormValues = z.infer<typeof schema>;
+type RegisterField = keyof FormValues;
+
+const REGISTER_FIELDS: ReadonlySet<string> = new Set<RegisterField>([
+  'firstName',
+  'lastName',
+  'email',
+  'password',
+]);
 
 export default function MobileRegisterScreen() {
   const router = useRouter();
@@ -34,11 +43,15 @@ export default function MobileRegisterScreen() {
   const {
     control,
     handleSubmit,
+    setError: setFieldError,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: { firstName: '', lastName: '', email: '', password: '' },
   });
+
+  const watchedPassword = watch('password') ?? '';
 
   const onSubmit = async (values: FormValues) => {
     setError(null);
@@ -46,12 +59,28 @@ export default function MobileRegisterScreen() {
       const res = await mobileApi.post<{
         user: MobileUser;
         tokens: { accessToken: string; refreshToken: string };
-      }>('/auth/register/customer', values, { skipAuth: true });
+      }>(
+        '/auth/register/customer',
+        {
+          firstName: values.firstName.trim(),
+          lastName: values.lastName.trim(),
+          email: values.email.trim().toLowerCase(),
+          password: values.password,
+        },
+        { skipAuth: true }
+      );
       setMobileAccessToken(res.tokens.accessToken);
       await saveRefreshToken(res.tokens.refreshToken);
       dispatch(setUser(res.user));
-      router.replace('/(tabs)/index');
+      router.replace('/(tabs)');
     } catch (err) {
+      if (err instanceof KivoraApiError && Array.isArray(err.details)) {
+        for (const item of err.details) {
+          if (item?.field && REGISTER_FIELDS.has(item.field) && item.message) {
+            setFieldError(item.field as RegisterField, { type: 'server', message: item.message });
+          }
+        }
+      }
       setError(err instanceof Error ? err.message : 'Registration failed');
     }
   };
@@ -112,12 +141,19 @@ export default function MobileRegisterScreen() {
               <KInput
                 label="Password"
                 secureTextEntry
+                placeholder="Min 8 chars, upper, lower & number"
                 value={value}
                 onChangeText={onChange}
                 error={errors.password?.message}
               />
             )}
           />
+          <Text style={styles.pwHint}>
+            {watchedPassword.length >= 8 ? '✓' : '○'} 8+ chars ·{' '}
+            {/[A-Z]/.test(watchedPassword) ? '✓' : '○'} uppercase ·{' '}
+            {/[a-z]/.test(watchedPassword) ? '✓' : '○'} lowercase ·{' '}
+            {/[0-9]/.test(watchedPassword) ? '✓' : '○'} number
+          </Text>
           <KButton title="Create Account" loading={isSubmitting} onPress={handleSubmit(onSubmit)} />
           <KButton
             title="Already have an account? Sign In"
@@ -134,6 +170,7 @@ const styles = StyleSheet.create({
   container: { padding: 20, gap: 14 },
   title: { fontFamily: theme.fonts.extraBold, fontSize: 28, color: theme.colors.brown },
   sub: { fontFamily: theme.fonts.regular, fontSize: 14, color: theme.colors.brownMuted },
+  pwHint: { fontFamily: theme.fonts.regular, fontSize: 12, color: theme.colors.brownMuted },
   card: {
     backgroundColor: theme.colors.creamLight,
     borderRadius: theme.radius.lg,

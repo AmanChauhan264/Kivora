@@ -25,7 +25,10 @@ export default function AdminLoginPage() {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<LoginValues>({ resolver: zodResolver(schema) });
+  } = useForm<LoginValues>({
+    resolver: zodResolver(schema),
+    defaultValues: { email: '', password: '' },
+  });
 
   const onSubmit = async (values: LoginValues) => {
     setError(null);
@@ -51,7 +54,7 @@ export default function AdminLoginPage() {
         </div>
 
         <Card className="p-6 sm:p-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
             {error ? <ErrorBanner message={error} /> : null}
             <Input
               label="Administrator Email"

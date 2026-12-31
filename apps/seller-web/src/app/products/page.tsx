@@ -19,10 +19,12 @@ import {
   StatusBadge,
   Textarea,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { CategoryRecord, ProductRecord } from '@/lib/types';
 
 export default function SellerProductsPage() {
+  const { isApprovedSeller } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -48,6 +50,7 @@ export default function SellerProductsPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['seller-products', page, search, statusFilter],
+    enabled: isApprovedSeller,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '10' });
       if (search.trim()) qs.set('q', search.trim());

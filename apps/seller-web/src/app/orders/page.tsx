@@ -22,10 +22,12 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { SellerOrderRecord } from '@/lib/types';
 
 export default function SellerOrdersPage() {
+  const { isApprovedSeller } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('');
@@ -37,6 +39,7 @@ export default function SellerOrdersPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['seller-orders', page, statusFilter],
+    enabled: isApprovedSeller,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (statusFilter) qs.set('status', statusFilter);

@@ -216,15 +216,17 @@ export class KivoraApiClient {
 
     if (!response.ok) {
       const errBody = payload as ApiErrorResponse | null;
+      const details = errBody?.error?.details;
       const friendlyMessage = this.toUserMessage(
         response.status,
-        errBody?.error?.message ?? errBody?.message
+        errBody?.error?.message ?? errBody?.message,
+        details
       );
       throw new KivoraApiError(
         response.status,
         friendlyMessage,
         errBody?.error?.code ?? `HTTP_${response.status}`,
-        errBody?.error?.details
+        details
       );
     }
 
@@ -262,7 +264,11 @@ export class KivoraApiClient {
     return res.data;
   }
 
-  private toUserMessage(status: number, serverMessage?: string): string {
+  private toUserMessage(
+    status: number,
+    serverMessage?: string,
+    details?: ApiErrorDetail['details']
+  ): string {
     if (status === 429) {
       return serverMessage || 'Too many requests. Please wait a moment and try again.';
     }
@@ -271,6 +277,31 @@ export class KivoraApiClient {
     }
     if (status >= 500) {
       return 'Something went wrong on our end. Please try again.';
+    }
+    if (Array.isArray(details) && details.length > 0) {
+      const fieldLabels: Record<string, string> = {
+        firstName: 'First name',
+        lastName: 'Last name',
+        storeName: 'Store name',
+        email: 'Email',
+        phone: 'Phone',
+        password: 'Password',
+        panNumber: 'PAN number',
+        gstin: 'GSTIN',
+        recipientName: 'Recipient name',
+        street: 'Street address',
+        postalCode: 'Postal code',
+      };
+      const formatted = details
+        .filter((d) => Boolean(d && d.message))
+        .map((d) => {
+          const rawField = typeof d.field === 'string' && d.field.trim() ? d.field.trim() : '';
+          const label = rawField ? (fieldLabels[rawField] ?? rawField) : '';
+          return label ? `${label}: ${d.message}` : d.message;
+        });
+      if (formatted.length > 0) {
+        return formatted.join(' • ');
+      }
     }
     return serverMessage || `Request failed with status ${status}.`;
   }

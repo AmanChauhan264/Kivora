@@ -16,16 +16,19 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { AdminOrderRecord } from '@/lib/types';
 
 export default function AdminOrdersPage() {
+  const { isAdmin } = useAuth();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<AdminOrderRecord | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-orders', page, status],
+    enabled: isAdmin,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (status) qs.set('status', status);

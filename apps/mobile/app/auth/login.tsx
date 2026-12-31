@@ -43,7 +43,7 @@ export default function MobileLoginScreen() {
       setMobileAccessToken(res.tokens.accessToken);
       await saveRefreshToken(res.tokens.refreshToken);
       dispatch(setUser(res.user));
-      router.replace('/(tabs)/index');
+      router.replace('/(tabs)');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed');
     }

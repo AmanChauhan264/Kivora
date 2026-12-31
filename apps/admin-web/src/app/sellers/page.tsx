@@ -17,10 +17,12 @@ import {
   StatusBadge,
   Textarea,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { SellerRecord } from '@/lib/types';
 
 export default function AdminSellersPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [kycFilter, setKycFilter] = useState('');
@@ -30,6 +32,7 @@ export default function AdminSellersPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-sellers', page, kycFilter],
+    enabled: isAdmin,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (kycFilter) qs.set('kycVerified', kycFilter);
@@ -107,36 +110,38 @@ export default function AdminSellersPage() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-sand-border bg-cream/60 text-xs uppercase text-brown-muted">
                   <tr>
-                    <th className="px-5 py-3">Seller</th>
-                    <th className="px-4 py-3">Store</th>
-                    <th className="px-4 py-3">PAN / GST</th>
-                    <th className="px-4 py-3">Joined</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">Seller</th>
+                    <th className="px-3 py-3">Store</th>
+                    <th className="px-3 py-3">PAN / GST</th>
+                    <th className="px-3 py-3 whitespace-nowrap">Joined</th>
+                    <th className="px-3 py-3 whitespace-nowrap">Status</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sellers.map((s) => (
                     <tr key={s.id} className="border-b border-sand-border/50 last:border-none">
-                      <td className="px-5 py-3">
+                      <td className="px-4 py-3">
                         <p className="font-bold text-brown">
                           {s.user.customerProfile
                             ? `${s.user.customerProfile.firstName} ${s.user.customerProfile.lastName}`.trim()
                             : s.user.email}
                         </p>
-                        <p className="text-xs text-brown-muted">{s.user.email}</p>
+                        <p className="text-xs text-brown-muted break-all">{s.user.email}</p>
                       </td>
-                      <td className="px-4 py-3 font-semibold text-brown">{s.store?.name ?? '—'}</td>
-                      <td className="px-4 py-3 font-mono text-xs text-brown-muted">
-                        {s.panNumber || '—'} {s.gstNumber ? `/ ${s.gstNumber}` : ''}
+                      <td className="px-3 py-3 font-semibold text-brown">{s.store?.name ?? '—'}</td>
+                      <td className="px-3 py-3 font-mono text-xs text-brown-muted whitespace-nowrap">
+                        {s.panNumber || '—'} {s.gstin ? `/ ${s.gstin}` : ''}
                       </td>
-                      <td className="px-4 py-3 text-brown-muted">{formatShortDate(s.createdAt)}</td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-3 text-brown-muted whitespace-nowrap">
+                        {formatShortDate(s.createdAt)}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <StatusBadge
                           status={s.store?.status ?? (s.kycVerified ? 'ACTIVE' : 'PENDING')}
                         />
                       </td>
-                      <td className="px-5 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
                         {!s.kycVerified ? (
                           <div className="inline-flex gap-2">
                             <Button

@@ -10,7 +10,7 @@ import { useAuth } from '@/components/auth-context';
 import type { StoreSummary } from '@/lib/types';
 
 export default function SellerSettingsPage() {
-  const { refreshUser } = useAuth();
+  const { refreshUser, isApprovedSeller } = useAuth();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
@@ -22,6 +22,7 @@ export default function SellerSettingsPage() {
     error,
   } = useQuery({
     queryKey: ['seller-store-me'],
+    enabled: isApprovedSeller,
     queryFn: () => sellerApi.get<StoreSummary>('/stores/me'),
   });
 

@@ -17,8 +17,8 @@ interface AuthContextValue {
     firstName: string;
     lastName: string;
     storeName: string;
-    panNumber?: string;
-    gstNumber?: string;
+    panNumber: string;
+    gstin?: string;
     phone?: string;
   }) => Promise<AuthUser>;
   logout: () => Promise<void>;
@@ -40,7 +40,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async (): Promise<AuthUser | null> => {
     try {
-      const me = await sellerApi.get<AuthUser>('/auth/me');
+      const meRes = await sellerApi.get<{ user: AuthUser } | AuthUser>('/auth/me');
+      const me = 'user' in meRes && meRes.user ? meRes.user : (meRes as AuthUser);
       setUser(me);
       return me;
     } catch {
@@ -60,7 +61,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Attempt silent restoration via HttpOnly refresh cookie
         const token = await sellerApi.refreshAccessToken();
         if (token && active) {
-          const me = await sellerApi.get<AuthUser>('/auth/me');
+          const meRes = await sellerApi.get<{ user: AuthUser } | AuthUser>('/auth/me');
+          const me = 'user' in meRes && meRes.user ? meRes.user : (meRes as AuthUser);
           if (active) setUser(me);
         }
       } catch {
@@ -93,8 +95,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       firstName: string;
       lastName: string;
       storeName: string;
-      panNumber?: string;
-      gstNumber?: string;
+      panNumber: string;
+      gstin?: string;
       phone?: string;
     }): Promise<AuthUser> => {
       const res = await sellerApi.post<{

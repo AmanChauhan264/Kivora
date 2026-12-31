@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Clock, RefreshCw, ShieldAlert, LogOut } from 'lucide-react';
 import { useAuth } from '@/components/auth-context';
@@ -24,8 +24,13 @@ export default function PendingApprovalPage() {
     }
   };
 
+  useEffect(() => {
+    if (isApprovedSeller) {
+      router.replace('/dashboard');
+    }
+  }, [isApprovedSeller, router]);
+
   if (isApprovedSeller) {
-    router.replace('/dashboard');
     return null;
   }
 

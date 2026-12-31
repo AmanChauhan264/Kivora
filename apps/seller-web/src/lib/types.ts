@@ -10,7 +10,7 @@ export interface AuthUser {
     kycVerified: boolean;
     rejectionReason?: string | null;
     panNumber?: string | null;
-    gstNumber?: string | null;
+    gstin?: string | null;
     store?: StoreSummary | null;
   } | null;
 }

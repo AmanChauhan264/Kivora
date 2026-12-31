@@ -17,10 +17,12 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { SellerInventoryRow } from '@/lib/types';
 
 export default function SellerInventoryPage() {
+  const { isApprovedSeller } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -32,6 +34,7 @@ export default function SellerInventoryPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['seller-inventory', page, search, lowStockOnly],
+    enabled: isApprovedSeller,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (search.trim()) qs.set('q', search.trim());

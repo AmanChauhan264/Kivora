@@ -28,9 +28,18 @@ export default function ProductDetailScreen() {
 
   const reviewsQuery = useQuery({
     queryKey: ['mobile-reviews', id],
-    queryFn: () => mobileApi.get<ReviewRecord[]>(`/reviews/product/${id}`, { skipAuth: true }),
+    queryFn: () =>
+      mobileApi.get<
+        | { reviews: ReviewRecord[]; stats?: { averageRating: number; totalReviews: number } }
+        | ReviewRecord[]
+      >(`/reviews/product/${id}`, { skipAuth: true }),
     enabled: Boolean(id),
   });
+
+  const reviewsList: ReviewRecord[] = Array.isArray(reviewsQuery.data)
+    ? reviewsQuery.data
+    : (reviewsQuery.data?.reviews ?? []);
+  const reviewStats = !Array.isArray(reviewsQuery.data) ? reviewsQuery.data?.stats : undefined;
 
   const product = productQuery.data;
 
@@ -143,7 +152,13 @@ export default function ProductDetailScreen() {
       <Text style={styles.sectionTitle}>Description</Text>
       <Text style={styles.desc}>{product.description}</Text>
 
-      <Text style={styles.sectionTitle}>Reviews ({reviewsQuery.data?.length ?? 0})</Text>
+      <Text style={styles.sectionTitle}>
+        Reviews ({reviewStats?.totalReviews ?? reviewsList.length}
+        {reviewStats && reviewStats.totalReviews > 0
+          ? ` · ${reviewStats.averageRating.toFixed(1)} ★`
+          : ''}
+        )
+      </Text>
       {user ? (
         <View style={styles.reviewBox}>
           <Text style={styles.reviewLabel}>Rate this product: {reviewRating}/5</Text>
@@ -178,7 +193,7 @@ export default function ProductDetailScreen() {
         </View>
       ) : null}
 
-      {(reviewsQuery.data ?? []).map((r) => (
+      {reviewsList.map((r) => (
         <View key={r.id} style={styles.reviewCard}>
           <Text style={styles.reviewAuthor}>
             {r.user?.customerProfile?.firstName ?? 'Customer'} · {r.rating}/5 ★

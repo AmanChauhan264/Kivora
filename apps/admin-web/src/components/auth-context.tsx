@@ -34,7 +34,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const token = await adminApi.refreshAccessToken();
         if (token && active) {
-          const me = await adminApi.get<AuthUser>('/auth/me');
+          const meRes = await adminApi.get<{ user: AuthUser } | AuthUser>('/auth/me');
+          const me = 'user' in meRes && meRes.user ? meRes.user : (meRes as AuthUser);
           if (active && me.role === 'ADMIN' && me.isActive) {
             setUser(me);
           } else if (active) {

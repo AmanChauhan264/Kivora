@@ -14,15 +14,18 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { StoreRecord } from '@/lib/types';
 
 export default function AdminStoresPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-stores', page],
+    enabled: isAdmin,
     queryFn: () =>
       adminApi.requestEnvelope<StoreRecord[]>(`/stores/admin/all?page=${page}&limit=15`),
   });

@@ -33,7 +33,7 @@ export interface SellerRecord {
   id: string;
   kycVerified: boolean;
   panNumber?: string | null;
-  gstNumber?: string | null;
+  gstin?: string | null;
   rejectionReason?: string | null;
   createdAt: string;
   user: AuthUser;

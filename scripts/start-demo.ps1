@@ -231,7 +231,7 @@ if (-not $SkipExpo) {
   if (Assert-PortReady 8081 'Expo Mobile Metro') {
     $exOut = Join-Path $runtimeDir 'mobile.out.log'
     $exErr = Join-Path $runtimeDir 'mobile.err.log'
-    $exCmd = "Set-Location '$root'; `$env:EXPO_NO_DOCTOR='1'; `$env:EXPO_OFFLINE='1'; pnpm --filter @kivora/mobile exec expo start --port 8081 --offline"
+    $exCmd = "Set-Location '$root'; `$env:CI='1'; `$env:EXPO_NO_DOCTOR='1'; `$env:EXPO_OFFLINE='1'; pnpm --filter @kivora/mobile exec expo start --port 8081 --offline"
     $exProc = Start-Process powershell -ArgumentList '-NoExit', '-Command', $exCmd -PassThru
     Register-Service 'mobile' 8081 $exProc.Id $exOut
   }

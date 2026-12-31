@@ -18,10 +18,12 @@ import {
   StatusBadge,
   Textarea,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { AdminPaymentRecord } from '@/lib/types';
 
 export default function AdminPaymentsPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('');
@@ -33,6 +35,7 @@ export default function AdminPaymentsPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-payments', page, statusFilter, reconOnly],
+    enabled: isAdmin,
     queryFn: () => {
       const qs = new URLSearchParams({ page: String(page), limit: '15' });
       if (statusFilter) qs.set('status', statusFilter);

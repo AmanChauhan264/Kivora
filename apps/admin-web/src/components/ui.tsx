@@ -63,14 +63,12 @@ export function Card({ className, children }: { className?: string; children: Re
   );
 }
 
-export function Input({
-  label,
-  error,
-  className,
-  id,
-  ...props
-}: React.InputHTMLAttributes<HTMLInputElement> & { label?: string; error?: string }) {
-  const inputId = id ?? props.name;
+export const Input = React.forwardRef<
+  HTMLInputElement,
+  React.InputHTMLAttributes<HTMLInputElement> & { label?: string; error?: string }
+>(function Input({ label, error, className, id, ...props }, ref) {
+  const autoId = React.useId();
+  const inputId = id ?? props.name ?? autoId;
   return (
     <div className="space-y-1">
       {label ? (
@@ -79,6 +77,7 @@ export function Input({
         </label>
       ) : null}
       <input
+        ref={ref}
         id={inputId}
         className={clsx(
           'w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-brown placeholder:text-brown-muted/60 focus:border-brown focus:outline-none focus:ring-2 focus:ring-sky-kivora/50',
@@ -90,15 +89,14 @@ export function Input({
       {error ? <p className="text-xs font-medium text-[#BA1A1A]">{error}</p> : null}
     </div>
   );
-}
+});
 
-export function Textarea({
-  label,
-  className,
-  id,
-  ...props
-}: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label?: string }) {
-  const inputId = id ?? props.name;
+export const Textarea = React.forwardRef<
+  HTMLTextAreaElement,
+  React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label?: string; error?: string }
+>(function Textarea({ label, error, className, id, ...props }, ref) {
+  const autoId = React.useId();
+  const inputId = id ?? props.name ?? autoId;
   return (
     <div className="space-y-1">
       {label ? (
@@ -107,25 +105,26 @@ export function Textarea({
         </label>
       ) : null}
       <textarea
+        ref={ref}
         id={inputId}
         className={clsx(
-          'w-full rounded-xl border border-sand-border bg-white px-3.5 py-2 text-sm text-brown focus:border-brown focus:outline-none focus:ring-2 focus:ring-sky-kivora/50',
+          'w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-brown focus:border-brown focus:outline-none focus:ring-2 focus:ring-sky-kivora/50',
+          error ? 'border-[#BA1A1A]' : 'border-sand-border',
           className
         )}
         {...props}
       />
+      {error ? <p className="text-xs font-medium text-[#BA1A1A]">{error}</p> : null}
     </div>
   );
-}
+});
 
-export function Select({
-  label,
-  className,
-  id,
-  children,
-  ...props
-}: React.SelectHTMLAttributes<HTMLSelectElement> & { label?: string }) {
-  const inputId = id ?? props.name;
+export const Select = React.forwardRef<
+  HTMLSelectElement,
+  React.SelectHTMLAttributes<HTMLSelectElement> & { label?: string; error?: string }
+>(function Select({ label, error, className, id, children, ...props }, ref) {
+  const autoId = React.useId();
+  const inputId = id ?? props.name ?? autoId;
   return (
     <div className="space-y-1">
       {label ? (
@@ -134,18 +133,21 @@ export function Select({
         </label>
       ) : null}
       <select
+        ref={ref}
         id={inputId}
         className={clsx(
-          'w-full rounded-xl border border-sand-border bg-white px-3.5 py-2 text-sm text-brown focus:border-brown focus:outline-none focus:ring-2 focus:ring-sky-kivora/50',
+          'w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-brown focus:border-brown focus:outline-none focus:ring-2 focus:ring-sky-kivora/50',
+          error ? 'border-[#BA1A1A]' : 'border-sand-border',
           className
         )}
         {...props}
       >
         {children}
       </select>
+      {error ? <p className="text-xs font-medium text-[#BA1A1A]">{error}</p> : null}
     </div>
   );
-}
+});
 
 const TONE_CLASSES: Record<StatusTone, string> = {
   success: 'bg-[#EAF6EE] text-[#1B7A43] border-[#A7DFBA]',

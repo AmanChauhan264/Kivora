@@ -23,12 +23,15 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { SellerDashboardData } from '@/lib/types';
 
 export default function SellerOverviewPage() {
+  const { isApprovedSeller } = useAuth();
   const { data, isLoading, error } = useQuery({
     queryKey: ['seller-dashboard'],
+    enabled: isApprovedSeller,
     queryFn: () => sellerApi.get<SellerDashboardData>('/dashboard/seller'),
   });
 

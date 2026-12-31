@@ -16,12 +16,15 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { formatCurrency } from '@kivora/ui';
 import { AdminShell } from '@/components/shell';
 import { Card, ErrorBanner, MetricCard, Skeleton } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { AdminDashboardData } from '@/lib/types';
 
-export default function AdminOverviewPage() {
+export default function AdminDashboardPage() {
+  const { isAdmin } = useAuth();
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-dashboard'],
+    enabled: isAdmin,
     queryFn: () => adminApi.get<AdminDashboardData>('/dashboard/admin'),
   });
 

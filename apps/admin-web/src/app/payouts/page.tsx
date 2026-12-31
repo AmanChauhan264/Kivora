@@ -14,16 +14,19 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { AdminPayoutRecord } from '@/lib/types';
 
 export default function AdminPayoutsPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-payouts', page],
+    enabled: isAdmin,
     queryFn: () =>
       adminApi.requestEnvelope<AdminPayoutRecord[]>(`/payouts/admin/all?page=${page}&limit=15`),
   });

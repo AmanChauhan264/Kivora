@@ -40,40 +40,43 @@ export interface Product {
   variants: ProductVariant[];
 }
 
-export interface CartResponse {
+export interface CartItemRecord {
   id: string;
-  items: Array<{
-    id: string;
-    variantId: string;
-    quantity: number;
-    unitPriceSnapshot?: string | number;
-    currentPrice: string | number;
-    priceChanged: boolean;
-    available: boolean;
-    availableQuantity: number;
-    lineTotal: string | number;
-    variant: {
-      id: string;
-      sku: string;
-      price: string | number;
-      attributes?: Array<{ attributeName: string; value: string }>;
-      product: {
-        id: string;
-        name: string;
-        slug: string;
-        store: { id: string; name: string };
-        images: Array<{ url: string }>;
-      };
-    };
-  }>;
-  sellerGroups: Array<{
+  variantId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  attributes?: Array<{ attributeName: string; value: string }> | null;
+  imageUrl?: string | null;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+  availableQuantity: number;
+  isAvailable: boolean;
+  availabilityIssue?: string | null;
+}
+
+export interface CartResponse {
+  cartId: string;
+  currency: string;
+  itemsCount: number;
+  hasUnavailableItems: boolean;
+  vendorGroups: Array<{
     storeId: string;
     storeName: string;
+    storeSlug: string;
     subtotal: string;
-    items: CartResponse['items'];
+    estimatedShipping: string;
+    items: CartItemRecord[];
   }>;
-  subtotal: string;
-  itemCount: number;
+  summary: {
+    itemsCount: number;
+    subtotal: string;
+    estimatedShipping: string;
+    estimatedTax: string;
+    total: string;
+  };
+  updatedAt?: string;
 }
 
 export interface Address {

@@ -16,10 +16,12 @@ import {
   StatusBadge,
   Textarea,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { adminApi } from '@/lib/api';
 import type { CategoryRecord } from '@/lib/types';
 
 export default function AdminCategoriesPage() {
+  const { isAdmin } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<CategoryRecord | null>(null);
@@ -32,6 +34,7 @@ export default function AdminCategoriesPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-categories'],
+    enabled: isAdmin,
     queryFn: () => adminApi.get<CategoryRecord[]>('/categories/admin/all'),
   });
 

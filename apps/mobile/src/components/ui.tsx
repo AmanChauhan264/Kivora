@@ -64,23 +64,23 @@ export function KButton({
   );
 }
 
-export function KInput({
-  label,
-  error,
-  ...props
-}: TextInputProps & { label?: string; error?: string }) {
+export const KInput = React.forwardRef<
+  TextInput,
+  TextInputProps & { label?: string; error?: string }
+>(function KInput({ label, error, style, ...props }, ref) {
   return (
     <View style={{ gap: 4 }}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
+        ref={ref}
         placeholderTextColor={theme.colors.brownMuted}
-        style={[styles.input, error ? { borderColor: theme.colors.danger } : null, props.style]}
         {...props}
+        style={[styles.input, error ? { borderColor: theme.colors.danger } : null, style]}
       />
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
     </View>
   );
-}
+});
 
 export function KBadge({ status, label }: { status: string; label?: string }) {
   const tone = getStatusTone(status);

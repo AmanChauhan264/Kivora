@@ -25,7 +25,10 @@ export default function SellerLoginPage() {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
+  } = useForm<LoginValues>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: '', password: '' },
+  });
 
   const onSubmit = async (values: LoginValues) => {
     setError(null);
@@ -60,7 +63,7 @@ export default function SellerLoginPage() {
         </div>
 
         <Card className="p-6 sm:p-8">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
             {error ? <ErrorBanner message={error} /> : null}
 
             <Input

@@ -48,7 +48,7 @@ export default function OrdersScreen() {
             title="No orders yet"
             message="Complete a checkout to see your orders and live tracking."
             actionTitle="Browse Products"
-            onAction={() => router.push('/(tabs)/index')}
+            onAction={() => router.push('/(tabs)')}
           />
         ) : (
           (orders.data ?? []).map((ord) => (

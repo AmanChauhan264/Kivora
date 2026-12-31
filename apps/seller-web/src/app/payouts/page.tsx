@@ -16,10 +16,12 @@ import {
   Skeleton,
   StatusBadge,
 } from '@/components/ui';
+import { useAuth } from '@/components/auth-context';
 import { sellerApi } from '@/lib/api';
 import type { PayoutRecord } from '@/lib/types';
 
 export default function SellerPayoutsPage() {
+  const { isApprovedSeller } = useAuth();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
@@ -30,6 +32,7 @@ export default function SellerPayoutsPage() {
 
   const summary = useQuery({
     queryKey: ['seller-financial-summary'],
+    enabled: isApprovedSeller,
     queryFn: () =>
       sellerApi.get<{ availableBalance: string; totalPaidOut: string }>(
         '/accounting/seller/summary'
@@ -38,6 +41,7 @@ export default function SellerPayoutsPage() {
 
   const payouts = useQuery({
     queryKey: ['seller-payouts', page],
+    enabled: isApprovedSeller,
     queryFn: () => sellerApi.requestEnvelope<PayoutRecord[]>(`/payouts/me?page=${page}&limit=15`),
   });
 
